@@ -1,0 +1,13 @@
+{
+  "name": "gopigeon",
+  "version": "0.1.0",
+  "description": "Anonymous form endpoints and durable queues for AI agents — bundles the gopigeon MCP connector and a skill that teaches agents how to use it.",
+  "author": {
+    "name": "Mikey Almeida",
+    "email": "mikey@arvaer.com"
+  },
+  "homepage": "https://gopigeon.dev",
+  "repository": "https://github.com/arvaer/gopigeon-mcp",
+  "license": "MIT",
+  "keywords": ["forms", "webhooks", "queue", "mcp", "agents", "form-endpoint"]
+}

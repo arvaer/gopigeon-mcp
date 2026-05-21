@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "gopigeon-mcp",
+  "owner": {
+    "name": "Mikey Almeida",
+    "email": "mikey@arvaer.com"
+  },
+  "description": "gopigeon — anonymous form endpoints and durable queues for AI agents.",
+  "plugins": [
+    {
+      "name": "gopigeon",
+      "source": "./plugins/gopigeon",
+      "description": "Anonymous form endpoints and durable queues for AI agents — the gopigeon MCP connector plus a skill that teaches agents how to use it.",
+      "author": {
+        "name": "Mikey Almeida",
+        "email": "mikey@arvaer.com"
+      },
+      "homepage": "https://gopigeon.dev",
+      "repository": "https://github.com/arvaer/gopigeon-mcp",
+      "license": "MIT",
+      "keywords": ["forms", "webhooks", "queue", "mcp", "agents"],
+      "category": "productivity"
+    }
+  ]
+}

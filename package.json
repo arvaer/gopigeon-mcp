@@ -1,0 +1,56 @@
+{
+  "name": "@gopigeon/mcp",
+  "version": "0.3.0",
+  "description": "MCP server for go pigeon — create zero-signup form endpoints from AI coding agents.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "gopigeon",
+    "forms",
+    "claude-code",
+    "queues",
+    "queue"
+  ],
+  "author": "Mikey Almeida",
+  "license": "MIT",
+  "homepage": "https://gopigeon.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arvaer/gopigeon-mcp.git"
+  },
+  "type": "module",
+  "bin": {
+    "gopigeon-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist/",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc && chmod +x dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "vitest": "^2.1.0"
+  }
+}
