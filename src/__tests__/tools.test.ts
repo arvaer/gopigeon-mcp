@@ -77,6 +77,162 @@ describe("Gopigeon MCP tools", () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain("recipient must be a valid email");
     });
+
+    // ============= v1.4 OWN-01 branch coverage (Plan 19-06) =============
+
+    it("OWNED mode: with GOPIGEON_API_KEY set, calls POST /api/forms (not /new)", async () => {
+      vi.stubEnv("GOPIGEON_API_KEY", "test-key-32chars-test-key-32chars");
+      const body = {
+        ok: true,
+        form: { id: "f_owned123owned123", user_id: "u_test", name: "Owned via test" },
+        destinations: [
+          {
+            id: "dst_owned",
+            form_id: "f_owned123owned123",
+            type: "managed-email",
+            config: "enc:v1:...",
+          },
+        ],
+      };
+      fetchMock.mockResolvedValueOnce(makeJsonResponse(201, body));
+
+      const handler = getToolHandler(server, "create_endpoint");
+      const result = await handler({ recipient: "ops@example.dev" });
+
+      // Assert POST /api/forms was called (not /new).
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://localhost:8090/api/forms",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({
+            Authorization: "Bearer test-key-32chars-test-key-32chars",
+            "Content-Type": "application/json",
+          }),
+        }),
+      );
+      // And NOT /new.
+      const calls = fetchMock.mock.calls.map((c: any) => c[0]);
+      expect(calls).not.toContain("http://localhost:8090/new");
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent.form.id).toBe("f_owned123owned123");
+      // Tool reply text should mention "owned endpoint".
+      expect(result.content[0].text).toMatch(/owned endpoint/i);
+    });
+
+    it("OWNED mode: destinations[] array is forwarded verbatim in JSON body", async () => {
+      vi.stubEnv("GOPIGEON_API_KEY", "test-key-32chars-test-key-32chars");
+      const body = {
+        ok: true,
+        form: { id: "f_multidest123abcd", user_id: "u_test", name: "Multi" },
+        destinations: [
+          {
+            id: "dst_1",
+            form_id: "f_multidest123abcd",
+            type: "managed-email",
+            config: "enc:v1:...",
+          },
+        ],
+      };
+      fetchMock.mockResolvedValueOnce(makeJsonResponse(201, body));
+
+      const handler = getToolHandler(server, "create_endpoint");
+      await handler({
+        name: "Multi",
+        destinations: [{ type: "managed-email", to: "a@e.dev" }],
+      });
+
+      // The body should contain destinations array verbatim.
+      const fetchArgs = fetchMock.mock.calls[0][1] as { body: string };
+      const sentBody = JSON.parse(fetchArgs.body);
+      expect(sentBody.destinations).toEqual([{ type: "managed-email", to: "a@e.dev" }]);
+      expect(sentBody.recipient).toBeUndefined();
+      expect(sentBody.name).toBe("Multi");
+    });
+
+    it("ANONYMOUS mode (no API key): still POSTs /new — OWN-05 routing-side invariant", async () => {
+      // Note: NO vi.stubEnv("GOPIGEON_API_KEY", ...) — leave it unset.
+      vi.stubEnv("GOPIGEON_API_KEY", "");
+      const body = {
+        endpoint_url: "http://localhost:8090/f/f_anon123anon1234",
+        form_id: "f_anon123anon1234",
+        unclaimed: true,
+        claim_note: "...",
+      };
+      fetchMock.mockResolvedValueOnce(makeJsonResponse(201, body));
+
+      const handler = getToolHandler(server, "create_endpoint");
+      const result = await handler({ recipient: "anon@example.dev" });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://localhost:8090/new",
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({
+            "Content-Type": "application/x-www-form-urlencoded",
+          }),
+        }),
+      );
+      // No Authorization header on the anonymous path.
+      const calls = fetchMock.mock.calls;
+      const newCall = calls.find((c: any) => c[0] === "http://localhost:8090/new");
+      expect(newCall?.[1]?.headers?.Authorization).toBeUndefined();
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent.form_id).toBe("f_anon123anon1234");
+    });
+  });
+
+  describe("v1.4 OWN-04 — create_endpoint tool description drift guard", () => {
+    it("description contains all five OWN-04 required elements", () => {
+      // Pull the tool's description from the registered server.
+      const tools =
+        (server as any)._registeredTools ?? (server as any).registeredTools ?? {};
+      const desc: string = tools["create_endpoint"]?.description ?? "";
+
+      // (a) Two modes named.
+      expect(desc).toMatch(/ANONYMOUS mode/);
+      expect(desc).toMatch(/OWNED mode/);
+      // (b) The GOPIGEON_API_KEY switch.
+      expect(desc).toMatch(/GOPIGEON_API_KEY/);
+      // (c) Lifecycle differences (claim / TTL / trial cap mentioned).
+      expect(desc).toMatch(/claim/i);
+      expect(desc).toMatch(/trial cap|TTL/i);
+      // (d) The destinations array shape.
+      expect(desc).toMatch(/destinations/);
+      expect(desc).toMatch(
+        /email\/managed-email\/slack\/discord\/webhook|email, managed-email, slack, discord, webhook/,
+      );
+      // (e) The 50-submissions/month free-tier cap (canonical string).
+      expect(desc).toContain("50 submissions/month");
+    });
+
+    it("annotations declare idempotentHint: false (create is not idempotent)", () => {
+      const tools =
+        (server as any)._registeredTools ?? (server as any).registeredTools ?? {};
+      const annotations = tools["create_endpoint"]?.annotations ?? {};
+      expect(annotations.idempotentHint).toBe(false);
+      // No readOnlyHint expected (create mutates).
+      expect(annotations.readOnlyHint).toBeUndefined();
+    });
+
+    it("Zod inputSchema accepts optional destinations array", () => {
+      // Zod schema introspection — verifying the new fields exist in the
+      // registered schema. The SDK stores the wrapped ZodObject at
+      // `inputSchema`; the per-field map lives at `inputSchema._def.shape()`
+      // (Zod v3 ZodObject convention).
+      const tools =
+        (server as any)._registeredTools ?? (server as any).registeredTools ?? {};
+      const schema = tools["create_endpoint"]?.inputSchema;
+      const shape =
+        typeof schema?._def?.shape === "function"
+          ? schema._def.shape()
+          : schema?.shape ?? {};
+      expect(shape.destinations).toBeDefined();
+      expect(shape.name).toBeDefined();
+      expect(shape.allowed_origins).toBeDefined();
+      expect(shape.redirect_url).toBeDefined();
+    });
   });
 
   describe("list_endpoints", () => {
