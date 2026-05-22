@@ -85,6 +85,45 @@ export interface CreateEndpointResult {
   [key: string]: unknown;
 }
 
+/** Destination spec for create_endpoint's destinations[] array (DEST-01).
+ *  Mirrors the destinations table type vocabulary (db.lisp:173): email,
+ *  managed-email, slack, discord, webhook. Config keys (e.g. `to`, `url`,
+ *  `webhook_url`, `channel`) live alongside `type` at the spec root —
+ *  matches the api-create-form body shape from Plan 19-02. Secret-bearing
+ *  fields (webhook signing secrets, etc.) are AES-256-GCM-encrypted by
+ *  the backend on insert (HARDEN-04 enc:v1: prefix). */
+export interface DestinationSpec {
+  type: "email" | "managed-email" | "slack" | "discord" | "webhook";
+  [key: string]: unknown;
+}
+
+/** Body shape for postOwnedForm — matches api-create-form (Plan 19-02).
+ *  `name` is required; `recipient` and `destinations` are mutually exclusive
+ *  (backend returns 400 if both supplied). */
+export interface CreateOwnedFormBody {
+  name: string;
+  recipient?: string;
+  destinations?: DestinationSpec[];
+  allowed_origins?: string;
+  redirect_url?: string;
+}
+
+/** Result shape for postOwnedForm — backend api-create-form returns
+ *  {ok, form, destinations}. */
+export interface CreateOwnedFormResult {
+  ok: true;
+  form: FormRow;
+  destinations: Array<{
+    id: string;
+    form_id: string;
+    type: string;
+    config: string;
+    is_active?: number | boolean;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+}
+
 export interface FormRow {
   id: string;
   user_id: string | null;
@@ -214,6 +253,25 @@ export const client = {
       method: "POST",
       contentType: "application/x-www-form-urlencoded",
       body,
+    });
+  },
+
+  /** POST /api/forms — owned-create path (v1.4 OWN-02). Requires GOPIGEON_API_KEY.
+   *  Used by MCP create_endpoint when hasApiKey() is true; produces an owned form
+   *  (user_id set, no claim machinery, no 30-day TTL, no 50-submission trial cap)
+   *  with optional destination(s) wired in one HTTP call. The body shape mirrors
+   *  the api-create-form contract from Plan 19-02: `recipient` and `destinations`
+   *  are mutually exclusive (backend returns 400 if both supplied). */
+  async postOwnedForm(
+    body: CreateOwnedFormBody,
+  ): Promise<CreateOwnedFormResult> {
+    const key = apiKey();
+    if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
+    return request<CreateOwnedFormResult>("/api/forms", {
+      method: "POST",
+      contentType: "application/json",
+      bearer: key,
+      body: JSON.stringify(body),
     });
   },
 
