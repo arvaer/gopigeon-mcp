@@ -152,6 +152,25 @@ describe("Gopigeon MCP tools", () => {
       );
     });
 
+    it("structuredContent.dry_run === true on dry-run path (CR-01 machine-readable signal)", async () => {
+      const backendPreview = {
+        endpoint_url: "http://localhost:8090/f/f_preview",
+        form_id: "f_preview",
+        unclaimed: true,
+        claim_note: "dry-run preview",
+      };
+      fetchMock.mockResolvedValueOnce(makeJsonResponse(201, backendPreview));
+      const handler = getToolHandler(server, "create_endpoint");
+      const result = await handler({ recipient: "user@valid-domain.test", dry_run: true });
+      // Agents must be able to detect dry-run via structuredContent — the top-level
+      // dry_run: true flag is the machine-readable signal (CR-01 fix).
+      expect(result.structuredContent.dry_run).toBe(true);
+      expect(result.structuredContent.preview).toEqual(backendPreview);
+      // The human-readable text must NOT say "no actual endpoint created" without
+      // also signalling the ephemeral nature of form_id.
+      expect(result.content[0].text).toContain("dry-run");
+    });
+
     it("omits ?dry_run=1 when dry_run is absent (Pitfall 8.1 v0.2.0 backward-compat)", async () => {
       fetchMock.mockResolvedValueOnce(
         makeJsonResponse(201, {

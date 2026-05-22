@@ -4,14 +4,13 @@ MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints + d
 
 ## Tools
 
-Nine stdio tools across two surfaces.
+Nine stdio tools across three surfaces.
 
-### Forms (4 tools)
+### Forms (3 tools)
 
-- `create_endpoint` — no auth; create an anonymous Gopigeon endpoint (supports `dry_run: true` for routing preview)
+- `create_endpoint` — no auth; create an anonymous Gopigeon endpoint (supports `dry_run: true` for forward-compat — see note below)
 - `get_submissions` — requires `GOPIGEON_API_KEY`; read submissions you own
 - `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own
-- `inspect_endpoint` — no auth; no-side-effect probe; prefix-dispatches on `f_*` / `q_*` IDs
 
 ### Queues (5 tools, post-v1.0 surface)
 
@@ -20,6 +19,10 @@ Nine stdio tools across two surfaces.
 - `pull_queue` — requires `GOPIGEON_QUEUE_API_KEY`
 - `ack_queue` — requires `GOPIGEON_QUEUE_API_KEY`
 - `subscribe_form_to_queue` — requires `GOPIGEON_API_KEY` (forms-side, not queue-side)
+
+### Utility (1 tool, works with both surfaces)
+
+- `inspect_endpoint` — no auth; no-side-effect probe; prefix-dispatches on `f_*` (form) / `q_*` (queue) IDs; v1.3 verifiability primitive paired with `dry_run`
 
 ## Quota
 
@@ -136,7 +139,8 @@ Both env vars are optional — omit either to disable that surface. The server b
 
 ## Environment
 
-- `GOPIGEON_BASE_URL` — API base URL. Defaults to `https://api.gopigeon.dev` (the queue API host). Override for self-hosted or local (`http://localhost:8090`). Do NOT use `https://gopigeon.dev` (marketing host, CSRF-gated).
+- `GOPIGEON_API_BASE` — API base URL (v0.3.0+, preferred). Defaults to `https://api.gopigeon.dev` (the queue API host). Override for self-hosted or local (`http://localhost:8090`). Do NOT use `https://gopigeon.dev` (marketing host, CSRF-gated).
+- `GOPIGEON_BASE_URL` — Legacy alias for `GOPIGEON_API_BASE` (backward-compat, one release). Use `GOPIGEON_API_BASE` for new configurations.
 - `GOPIGEON_API_KEY` — Forms-side. Required for `get_submissions`, `list_endpoints`, and `subscribe_form_to_queue`. Generate via `POST /api/keys` from the dashboard.
 - `GOPIGEON_QUEUE_API_KEY` — Queue-side. Required for `publish_to_queue`, `pull_queue`, `ack_queue`. Returned ONCE by `create_queue`; never re-issued.
 

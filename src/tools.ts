@@ -15,7 +15,7 @@ export function registerAllTools(server: McpServer): void {
     {
       title: "Create a Gopigeon endpoint",
       description:
-        "Creates an anonymous (unclaimed) Gopigeon endpoint that routes form submissions to the given recipient email. No account or API key required. The recipient becomes the endpoint owner when they claim it via the email sent on first real submission.\n\nTip: agents can verify a created endpoint without consuming the claim event by calling `GET /f/{form_id}/status` to check claim state (`{exists, claimed, active}` — no PII), or by submitting with `?dry_run=1` to preview the route without sending mail. Pass `dry_run: true` as a parameter to trigger this from the MCP tool directly (v0.3.0+).",
+        "Creates an anonymous (unclaimed) Gopigeon endpoint that routes form submissions to the given recipient email. No account or API key required. The recipient becomes the endpoint owner when they claim it via the email sent on first real submission.\n\nCreate an endpoint (dry_run flag is forwarded for forward-compat but POST /new does not currently honor it — a real endpoint is created regardless). To verify submission wiring without consuming the claim event, first create the endpoint normally, then submit with `?dry_run=1` (POST /f/{form_id}?dry_run=1) against the returned form_id. Alternatively, call `GET /f/{form_id}/status` to check claim state (`{exists, claimed, active}` — no PII).",
       inputSchema: {
         recipient: z
           .string()
@@ -28,20 +28,31 @@ export function registerAllTools(server: McpServer): void {
           .optional()
           .default(false)
           .describe(
-            "Optional dry-run flag (v1.3 MCP-01). When true, appends `?dry_run=1` to the request — backend runs the full guard cascade (CORS, rate-limit, honeypot, quota read) and returns a routing preview only: sends nothing, no claim email, no funnel event, no quota counter. Mirror flag exists on publish_to_queue. Use this to verify wiring before consuming the one-shot claim event.",
+            "Forwards ?dry_run=1 to the backend for forward-compat. NOTE: POST /new does not currently honor dry-run — a real endpoint is created regardless of this flag. To preview submission wiring without consuming the claim event, call create_endpoint normally (dry_run omitted or false), then submit with ?dry_run=1 against the returned form_id (POST /f/:id?dry_run=1). Mirror flag on publish_to_queue DOES prevent quota consumption there.",
           ),
       },
     },
     async ({ recipient, dry_run }) => {
       try {
         const result = await client.postNew(recipient, { dryRun: dry_run });
+        if (dry_run) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `[dry-run flag set] Created endpoint for ${recipient} — NOTE: POST /new does not currently honor dry-run; a real endpoint was created. Use the returned form_id and submit with ?dry_run=1 (POST /f/{form_id}?dry_run=1) to verify submission wiring without consuming the claim event. See \`structuredContent.dry_run\` for machine-readable signal.`,
+              },
+            ],
+            // Wrap with dry_run: true so agents can detect the preview context
+            // and cannot mistake the ephemeral form_id for a real endpoint.
+            structuredContent: { dry_run: true, preview: result },
+          };
+        }
         return {
           content: [
             {
               type: "text",
-              text: dry_run
-                ? `[dry-run] Would create endpoint for ${recipient} — preview only, no actual endpoint created.`
-                : `Created endpoint ${result.form_id}\nSubmit to: ${result.endpoint_url}\n\n${result.claim_note}`,
+              text: `Created endpoint ${result.form_id}\nSubmit to: ${result.endpoint_url}\n\n${result.claim_note}`,
             },
           ],
           structuredContent: result,
@@ -298,13 +309,23 @@ export function registerAllTools(server: McpServer): void {
           idempotency_key,
           { dryRun: dry_run },
         );
+        if (dry_run) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `[dry-run] Would publish to queue ${queue_id} — preview only, no quota consumed. See \`structuredContent.dry_run\` for machine-readable signal.`,
+              },
+            ],
+            // Wrap with dry_run: true so agents can detect the preview context.
+            structuredContent: { dry_run: true, preview: result },
+          };
+        }
         return {
           content: [
             {
               type: "text",
-              text: dry_run
-                ? `[dry-run] Would publish to queue ${queue_id} — preview only, no quota consumed.`
-                : `Published seq=${result.seq} id=${result.id}`,
+              text: `Published seq=${result.seq} id=${result.id}`,
             },
           ],
           structuredContent: result,

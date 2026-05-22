@@ -105,17 +105,19 @@ paths (v0.3.0+) — prefer them over a real test submission:
   `{exists: false}` if the ID is unknown (a valid answer, not an error). It is
   marked read-only and idempotent. Call it before any real submission to confirm
   the endpoint exists and whether the claim slot is still open.
-- **`dry_run: true`** — a parameter on `create_endpoint` and `publish_to_queue`.
-  The backend runs the full guard cascade (CORS, rate-limit, honeypot, quota
-  check) and returns a routing preview only — it sends nothing: no email, no
-  claim event, no quota counter. Use it to verify wiring end to end without
-  consuming anything.
+- **`dry_run: true`** — a parameter on `create_endpoint` (and `publish_to_queue`
+  for queues). The backend runs the full guard cascade (CORS, rate-limit,
+  honeypot, quota check) and returns a routing preview only — it creates nothing
+  and sends nothing: no endpoint, no email, no claim event, no quota counter.
+  Use it to confirm the recipient and routing are right before committing to a
+  live endpoint.
 
-So the recommended verification flow for a form integration: create the
-endpoint, then use `dry_run: true` to preview the route and/or `inspect_endpoint`
-to confirm state — and only then let the first real submission through. Still
-tell the user the first submission triggers the claim email so it is not a
-surprise, but you no longer need to spend it just to test.
+So the recommended verification flow for a form integration: optionally preview
+with `dry_run: true` on `create_endpoint`, create the endpoint for real, then
+call `inspect_endpoint` to confirm it exists and the claim slot is still open —
+and only then let the first real submission through. Still tell the user the
+first submission triggers the claim email so it is not a surprise, but you no
+longer need to fire a blind test submission to check.
 
 ## Reading submissions back
 

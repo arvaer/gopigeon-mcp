@@ -9,7 +9,7 @@
  *   - GOPIGEON_QUEUE_API_KEY (separate env var from GOPIGEON_API_KEY)
  *     gates the new queue methods (publishToQueue/pullQueue/ackQueue).
  *   - 5 new methods covering the /q/* surface from plan 01c plus the
- *     subscribe-form-to-queue PATCH path from plan 01c Task 4.
+ *     subscribe-form-to-queue PUT path from plan 01c Task 4.
  */
 
 export class GopigeonError extends Error {
@@ -316,7 +316,7 @@ export const client = {
     });
   },
 
-  /** PATCH /api/forms/{form_id} {queue_id} — forms-side auth (GOPIGEON_API_KEY).
+  /** PUT /api/forms/{form_id} {queue_id} — forms-side auth (GOPIGEON_API_KEY).
    *  Wires the form-mirror opt-in (D-Q2) by setting forms.queue_id.
    *  Backed by api-update-form's queue_id field shipped in plan 01c Task 4. */
   async subscribeFormToQueue(
