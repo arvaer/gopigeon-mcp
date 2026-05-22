@@ -1,6 +1,13 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { client, hasApiKey, hasQueueApiKey, GopigeonError } from "./client.js";
+import {
+  client,
+  hasApiKey,
+  hasQueueApiKey,
+  GopigeonError,
+  type CreateOwnedFormBody,
+  type DestinationSpec,
+} from "./client.js";
 
 const API_KEY_MISSING_MSG =
   "GOPIGEON_API_KEY is not set. Generate one at https://gopigeon.dev/docs/curl.html and pass it as the GOPIGEON_API_KEY environment variable in your MCP config.";
@@ -9,30 +16,152 @@ const QUEUE_KEY_MISSING_MSG =
   "GOPIGEON_QUEUE_API_KEY is not set. Create a queue with the create_queue tool first to receive a queue_api_key (shown ONCE), then set it as the GOPIGEON_QUEUE_API_KEY environment variable in your MCP config.";
 
 export function registerAllTools(server: McpServer): void {
-  // -------- create_endpoint (no auth) --------
+  // -------- create_endpoint (branches on hasApiKey — Phase 19 OWN-01) --------
+  //
+  // Two modes:
+  //   ANONYMOUS (GOPIGEON_API_KEY unset) → POST /new (v1.3 byte-identical).
+  //   OWNED     (GOPIGEON_API_KEY set)   → POST /api/forms (v1.4 owned-create).
+  //
+  // The owned path produces a normal claimed form (user_id set, no claim
+  // machinery, no 30-day TTL, no 50-submission trial cap) optionally wired
+  // with destinations at creation time. The anonymous path is unchanged from
+  // v1.3 to preserve OWN-05's routing-side invariant.
   server.registerTool(
     "create_endpoint",
     {
       title: "Create a Gopigeon endpoint",
       description:
-        "Creates an anonymous (unclaimed) Gopigeon endpoint that routes form submissions to the given recipient email. No account or API key required. The recipient becomes the endpoint owner when they claim it via the email sent on first real submission.\n\nCreate an endpoint (dry_run flag is forwarded for forward-compat but POST /new does not currently honor it — a real endpoint is created regardless). To verify submission wiring without consuming the claim event, first create the endpoint normally, then submit with `?dry_run=1` (POST /f/{form_id}?dry_run=1) against the returned form_id. Alternatively, call `GET /f/{form_id}/status` to check claim state (`{exists, claimed, active}` — no PII).",
+        "Create a Gopigeon endpoint. Two modes based on whether GOPIGEON_API_KEY is set in the MCP environment.\n\n" +
+        "ANONYMOUS mode (GOPIGEON_API_KEY UNSET) — calls POST /new. Creates an unclaimed endpoint; recipient becomes the claim-token holder on first real submission via a one-click magic-link email. Lifecycle: 50-submission lifetime trial cap, 30-day no-activity TTL, single managed-email destination only. No account required. Backwards-compatible with v1.3 behavior.\n\n" +
+        "OWNED mode (GOPIGEON_API_KEY SET) — calls POST /api/forms with Bearer auth. Creates a normal claimed endpoint (user_id set, no claim email, no trial cap, no TTL), optionally with one or more destinations wired at creation time via the `destinations` array (typed: email/managed-email/slack/discord/webhook) OR via the `recipient` shorthand (creates one managed-email destination). Free-tier endpoints have a 50 submissions/month cap; over-quota submissions hard-block with HTTP 402 and auto-enqueue for replay on Pro upgrade (PRICE-04 shape preserved at the lower threshold). Pro tier 10,000 submissions/month. Free tier allows only email + managed-email destinations; slack/discord/webhook require Pro.\n\n" +
+        "Use the `name`, `allowed_origins`, and `redirect_url` fields on the owned path to configure the endpoint inline (skipped on anonymous; auto-named there).\n\n" +
+        "Failure modes: 400 on missing name (owned path), 400 on both `recipient` and `destinations` supplied (owned path), 403 on free-tier user requesting slack/discord/webhook, 403 on plan form-count limit reached, 401 on invalid API key (owned path), 429 on per-IP rate-limit (anonymous path; 10 creations/hour).\n\n" +
+        "Idempotency: create_endpoint is NOT idempotent — repeated calls create distinct endpoints. Use list_endpoints to discover existing owned endpoints, or inspect_endpoint to probe by ID before creating.\n\n" +
+        "Sibling tools: update_endpoint (Phase 21 — modify name/redirect_url/allowed_origins/is_active on an owned endpoint), add_destination/list_destinations/remove_destination (Phase 20 — manage destinations after creation).",
       inputSchema: {
         recipient: z
           .string()
           .email()
+          .optional()
           .describe(
-            "Email address that will receive form submissions. This address becomes the endpoint owner.",
+            "Email address that will receive form submissions. On the ANONYMOUS path (GOPIGEON_API_KEY unset), this is required and becomes the claim-token holder. On the OWNED path (GOPIGEON_API_KEY set), this is a shorthand that wires ONE managed-email destination; either supply this OR `destinations`, not both. Mutually exclusive with `destinations` on the owned path (backend returns 400 if both supplied).",
+          ),
+        name: z
+          .string()
+          .optional()
+          .describe(
+            "Display name for the endpoint (shown in dashboard + list_endpoints). OWNED path only — ignored on the anonymous path which auto-names. If omitted on the owned path, defaults to 'Owned endpoint for <recipient>' or 'Owned endpoint (multi-destination)' when destinations[] is used.",
+          ),
+        destinations: z
+          .array(
+            z
+              .object({
+                type: z.enum([
+                  "email",
+                  "managed-email",
+                  "slack",
+                  "discord",
+                  "webhook",
+                ]),
+              })
+              .passthrough(),
+          )
+          .optional()
+          .describe(
+            "OWNED path only. Typed array of destination specs — each entry has `type` (email/managed-email/slack/discord/webhook) plus type-specific config keys at the same level (e.g. {type:'webhook', url:'https://...', method:'POST'}). Free-tier plans only accept `email` and `managed-email` types; slack/discord/webhook require Pro. Mutually exclusive with `recipient` shorthand. Anonymous path (no API key) does not accept this field — supply `recipient` instead.",
+          ),
+        allowed_origins: z
+          .string()
+          .optional()
+          .describe(
+            "CORS allowlist on the new form. OWNED path only. Default '*'. Comma-separated for multiple origins.",
+          ),
+        redirect_url: z
+          .string()
+          .optional()
+          .describe(
+            "Where the browser is redirected after a successful submission (303). OWNED path only. Empty string by default (no redirect; JSON response returned).",
           ),
         dry_run: z
           .boolean()
           .optional()
           .default(false)
           .describe(
-            "Forwards ?dry_run=1 to the backend for forward-compat. NOTE: POST /new does not currently honor dry-run — a real endpoint is created regardless of this flag. To preview submission wiring without consuming the claim event, call create_endpoint normally (dry_run omitted or false), then submit with ?dry_run=1 against the returned form_id (POST /f/:id?dry_run=1). Mirror flag on publish_to_queue DOES prevent quota consumption there.",
+            "Forwards ?dry_run=1 to the backend for forward-compat. NOTE: NEITHER the anonymous POST /new nor the owned POST /api/forms currently honor dry-run for endpoint CREATION — a real endpoint is created regardless of this flag. To preview submission wiring without consuming the claim event (anonymous) or a quota slot (owned), call create_endpoint normally, then submit with ?dry_run=1 (POST /f/:id?dry_run=1) against the returned form_id; that DOES preview without side effects.",
           ),
       },
+      annotations: {
+        // create_endpoint mutates state — repeated calls create distinct endpoints.
+        idempotentHint: false,
+        // No readOnlyHint — create_endpoint is not a read.
+      },
     },
-    async ({ recipient, dry_run }) => {
+    async ({
+      recipient,
+      name,
+      destinations,
+      allowed_origins,
+      redirect_url,
+      dry_run,
+    }) => {
+      // OWNED mode — GOPIGEON_API_KEY set: route to authenticated create.
+      if (hasApiKey()) {
+        // Auto-derive name when omitted (DX parity with anonymous auto-naming).
+        const derivedName =
+          name ??
+          (recipient
+            ? `Owned endpoint for ${recipient}`
+            : "Owned endpoint (multi-destination)");
+        try {
+          const body: CreateOwnedFormBody = {
+            name: derivedName,
+            ...(recipient ? { recipient } : {}),
+            ...(destinations
+              ? { destinations: destinations as DestinationSpec[] }
+              : {}),
+            ...(allowed_origins ? { allowed_origins } : {}),
+            ...(redirect_url ? { redirect_url } : {}),
+          };
+          const result = await client.postOwnedForm(body);
+          const formId = result.form.id;
+          const destCount = result.destinations.length;
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  `Created owned endpoint ${formId} (${destCount} destination${destCount === 1 ? "" : "s"} wired).\n` +
+                  `Submit to: https://api.gopigeon.dev/f/${formId}\n` +
+                  `Free tier: 50 submissions/month. Over-quota → 402 + auto-enqueue + drain on Pro upgrade.`,
+              },
+            ],
+            structuredContent: result,
+          };
+        } catch (err) {
+          const msg = err instanceof GopigeonError ? err.message : String(err);
+          return {
+            content: [{ type: "text", text: `Error: ${msg}` }],
+            isError: true,
+          };
+        }
+      }
+
+      // ANONYMOUS mode — fall through to existing POST /new path (UNCHANGED
+      // behavior preserves OWN-05's routing-side invariant).
+      if (!recipient) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                "Error: recipient is required when GOPIGEON_API_KEY is not set. " +
+                "Either set GOPIGEON_API_KEY in your MCP env for owned mode, " +
+                "or supply `recipient` for anonymous mode.",
+            },
+          ],
+          isError: true,
+        };
+      }
       try {
         const result = await client.postNew(recipient, { dryRun: dry_run });
         if (dry_run) {
