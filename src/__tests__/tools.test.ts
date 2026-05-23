@@ -555,6 +555,16 @@ describe("Gopigeon MCP tools", () => {
       // Redaction note explicitly mentions the literal <redacted> string + the v1.4 redaction set
       expect(desc).toMatch(/<redacted>/);
       expect(desc).toMatch(/signing_secret|webhook_url|secrets/i);
+      // WR-07: drift-guard for the real adapter key + email-adapter credentials.
+      // The previous regex above matched only `webhook_url`/`signing_secret`, so a
+      // description that omitted the real `secret` field (CR-01) and the email
+      // credentials (CR-02) could still pass. These tighter assertions make the
+      // post-CR-01/CR-02 redaction set fail-loud on drift.
+      expect(desc).toMatch(/\bsecret\b/);
+      expect(desc).toMatch(/X-Webhook-Secret/);
+      expect(desc).toMatch(/api_key/);
+      expect(desc).toMatch(/smtp_pass/);
+      expect(desc).toMatch(/smtp_user/);
     });
 
     it("list_destinations — annotations: readOnlyHint:true AND idempotentHint:true", () => {
