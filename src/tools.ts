@@ -9,6 +9,7 @@ import {
   type DestinationSpec,
   type AddDestinationSpec,
   type DestinationRow,
+  type UpdateEndpointPatch,
 } from "./client.js";
 
 const API_KEY_MISSING_MSG =
@@ -490,6 +491,112 @@ export function registerAllTools(server: McpServer): void {
               text:
                 `Removed destination ${destination_id} from endpoint ${endpoint_id}. ` +
                 `Next submission to ${endpoint_id} will not fan out to this destination.`,
+            },
+          ],
+          structuredContent: result,
+        };
+      } catch (err) {
+        const msg = err instanceof GopigeonError ? err.message : String(err);
+        return {
+          content: [{ type: "text", text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  // ==========================================================================
+  // v1.4 Phase 21 Tier-2b — update_endpoint MCP tool (UPD-01).
+  //
+  // Wraps PUT /api/forms/:id (now API-key-reachable + absent-sentinel-aware
+  // per Plan 21-01) via client.updateEndpoint (Plan 21-02). Patches any
+  // subset of {name, redirect_url, allowed_origins, is_active} on an OWNED
+  // endpoint; omitted fields are preserved verbatim.
+  //
+  // Idempotency contract (UPD-01): re-applying the same patch produces no
+  // observable DB diff. SQLite UPDATE with identical column values is a
+  // no-op at the page-cache level; the FormRow returned on the second call
+  // is byte-identical to the first. Plan 21-05's backend bash test asserts
+  // this end-to-end.
+  //
+  // Why is_active is the load-bearing field: prior to Plan 21-01, the
+  // backend's models.lisp:update-form silently dropped `:is-active nil`
+  // due to a `(when is-active ...)` truthiness test. Agents calling
+  // update_endpoint with {is_active: false} would receive 200 but the
+  // endpoint stayed active. Plan 21-01 fixed that with absent-key
+  // sentinels and parallel *-present keyword args.
+  // ==========================================================================
+
+  // -------- update_endpoint (API key required; idempotent re-application) --------
+  server.registerTool(
+    "update_endpoint",
+    {
+      title: "Update a Gopigeon endpoint's settings",
+      description:
+        "Patch settings on an OWNED endpoint. Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration). Mutates state.\n\n" +
+        "Patch semantics (UPD-01): only the supplied fields are updated; omitted fields are preserved verbatim. The backend uses absent-key sentinels (Plan 21-01) to distinguish 'client omitted the field' from 'client supplied null/false/empty'. The 4 update-mutable fields are:\n" +
+        "  - `name` — display name shown in dashboard + list_endpoints. Empty string renames to ''.\n" +
+        "  - `redirect_url` — post-submission 303 target. Empty string clears the redirect (caller sees the JSON response instead).\n" +
+        "  - `allowed_origins` — CORS allowlist. '*' or empty string both mean no restriction; comma-separated for multiple origins.\n" +
+        "  - `is_active` — boolean. `false` deactivates the endpoint (POST /f/:id starts returning 403); `true` re-enables. Submission acceptance pauses immediately; queued submissions in flight are not cancelled.\n\n" +
+        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 400 client-side on empty patch (the MCP client rejects {} before the network call with the message `updateEndpoint requires at least one field in the patch`). Field-type validation (e.g. is_active must be boolean) is NOT enforced by v1.4 — deferred to v1.5+; supplying a wrong-type value (e.g. is_active: 'yes') stores the raw value into the column.\n\n" +
+        "Idempotency: YES — re-applying the same patch produces no observable DB diff. The annotation `idempotentHint: true` reflects this: an agent runtime that re-issues the call after a network blip is safe to retry. Verified by Plan 21-05's backend bash test (snapshot the form row, re-apply patch, assert byte-identical row).\n\n" +
+        "Sibling tools: create_endpoint (Phase 19/20 — initial creation; supports `name`/`redirect_url`/`allowed_origins` at create-time), inspect_endpoint (Phase 18 — read-only probe; use this BEFORE update_endpoint to confirm the endpoint exists + is owned), add_destination/list_destinations/remove_destination (Phase 20 — manage destinations; update_endpoint does NOT touch destinations).",
+      inputSchema: {
+        endpoint_id: z
+          .string()
+          .describe(
+            "The form_id of the OWNED endpoint to update (e.g. `f_abc123def456xyz0`). Must be owned by the authenticated user — cross-user returns 404.",
+          ),
+        patch: z
+          .object({
+            name: z.string().optional().describe(
+              "New display name. Empty string is allowed (renames to ''). Omit to preserve existing value.",
+            ),
+            redirect_url: z.string().optional().describe(
+              "New post-submission 303 target. Empty string clears the redirect. Omit to preserve existing value.",
+            ),
+            allowed_origins: z.string().optional().describe(
+              "New CORS allowlist. '*' or empty string for no restriction; comma-separated for multiple origins. Omit to preserve existing value.",
+            ),
+            is_active: z.boolean().optional().describe(
+              "New activation state. `false` deactivates (POST /f/:id starts returning 403); `true` re-enables. Omit to preserve existing value.",
+            ),
+          })
+          .describe(
+            "Patch object — supply at least one of {name, redirect_url, allowed_origins, is_active}. Empty patch ({}) is rejected client-side by the MCP client with `updateEndpoint requires at least one field in the patch`. Per UPD-01: omitted fields are preserved; supplied fields are written even when null/false/empty.",
+          ),
+      },
+      annotations: {
+        // update_endpoint is effect-idempotent — re-applying the same patch
+        // produces no observable DB diff (SQLite UPDATE is a no-op for
+        // identical column values). UPD-01 contract; verified by Plan 21-05.
+        idempotentHint: true,
+        // No readOnlyHint — update_endpoint mutates state on the first call.
+      },
+    },
+    async ({ endpoint_id, patch }) => {
+      if (!hasApiKey()) {
+        return {
+          content: [{ type: "text", text: API_KEY_MISSING_MSG }],
+          isError: true,
+        };
+      }
+      try {
+        const result = await client.updateEndpoint(
+          endpoint_id,
+          patch as UpdateEndpointPatch,
+        );
+        const fields = Object.keys(patch);
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Updated endpoint ${endpoint_id} — fields patched: ${fields.join(", ")}.\n` +
+                `Post-update state: name=${result.form.name}, is_active=${result.form.is_active}, ` +
+                `redirect_url='${result.form.redirect_url ?? ""}', allowed_origins='${result.form.allowed_origins ?? ""}'.\n` +
+                `Per UPD-01: re-applying this same patch is a no-op (idempotent).`,
             },
           ],
           structuredContent: result,
