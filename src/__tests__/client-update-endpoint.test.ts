@@ -120,37 +120,39 @@ describe("client.updateEndpoint — Phase 21 UPD-01", () => {
   });
 
   it("surfaces backend 404 (cross-user) as GopigeonError with status 404 + 'not found' message", async () => {
+    // WR-05 (Phase 21 review): use vitest's rejects matcher instead of
+    // try/catch + expect.fail. The old pattern caught the AssertionError
+    // thrown by expect.fail in the same catch block, masking the
+    // 'should have thrown' diagnostic with a confusing
+    // 'expected AssertionError to be instance of GopigeonError'.
     fetchMock.mockResolvedValue({
       ok: false,
       status: 404,
       statusText: "Not Found",
       text: () => Promise.resolve(JSON.stringify({ error: "not found" })),
     });
-    try {
-      await client.updateEndpoint(FORM_ID, { name: "X" });
-      expect.fail("should have thrown");
-    } catch (err) {
-      expect(err).toBeInstanceOf(GopigeonError);
-      expect((err as GopigeonError).status).toBe(404);
-      expect((err as GopigeonError).message).toMatch(/not found/);
-    }
+    const result = client.updateEndpoint(FORM_ID, { name: "X" });
+    await expect(result).rejects.toBeInstanceOf(GopigeonError);
+    await expect(result).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringMatching(/not found/),
+    });
   });
 
   it("surfaces backend 401 as GopigeonError with status 401 + 'unauthorized' message", async () => {
+    // WR-05 (Phase 21 review): see note above on rejects-matcher idiom.
     fetchMock.mockResolvedValue({
       ok: false,
       status: 401,
       statusText: "Unauthorized",
       text: () => Promise.resolve(JSON.stringify({ error: "unauthorized" })),
     });
-    try {
-      await client.updateEndpoint(FORM_ID, { name: "X" });
-      expect.fail("should have thrown");
-    } catch (err) {
-      expect(err).toBeInstanceOf(GopigeonError);
-      expect((err as GopigeonError).status).toBe(401);
-      expect((err as GopigeonError).message).toMatch(/unauthorized/);
-    }
+    const result = client.updateEndpoint(FORM_ID, { name: "X" });
+    await expect(result).rejects.toBeInstanceOf(GopigeonError);
+    await expect(result).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringMatching(/unauthorized/),
+    });
   });
 
   it("supports multi-field patches — all values survive serialization", async () => {
