@@ -124,6 +124,59 @@ export interface CreateOwnedFormResult {
   [key: string]: unknown;
 }
 
+/** A destination row as returned by GET/POST/PUT on the destinations CRUD
+ *  endpoints (post-Plan-20-02 redaction). The `config` field is a JSON
+ *  STRING (not a parsed object) with secret-bearing fields masked to
+ *  "<redacted>" per DEST-03. Consumers that need to inspect non-secret
+ *  config fields (e.g. webhook `url`) parse this string client-side. */
+export interface DestinationRow {
+  id: string;
+  form_id: string;
+  type: "email" | "managed-email" | "slack" | "discord" | "webhook" | string;
+  config: string;
+  is_active: number | boolean;
+  [key: string]: unknown;
+}
+
+/** Spec for client.addDestination — mirrors the backend POST
+ *  /api/forms/:id/destinations body shape: {type, config}. Config is a
+ *  nested object (the client serializes it via JSON.stringify on the whole
+ *  body; backend re-encodes via jonathan:to-json before HARDEN-04 encryption).
+ *
+ *  Reject configs containing `cc` / `bcc` keys client-side? NO — leave that
+ *  to the backend (DEST-06 validator from Plan 20-03 returns 400 with a
+ *  helpful _help string). Client-side rejection would duplicate the
+ *  canonical-error surface and create two places to keep in sync. */
+export interface AddDestinationSpec {
+  type: "email" | "managed-email" | "slack" | "discord" | "webhook";
+  config: Record<string, unknown>;
+}
+
+/** Result of client.listDestinations — wraps the backend GET response shape. */
+export interface ListDestinationsResult {
+  destinations: DestinationRow[];
+  [key: string]: unknown;
+}
+
+/** Result of client.addDestination — wraps the backend POST response shape
+ *  ({ok: true, destination: {...redacted...}}). */
+export interface AddDestinationResult {
+  ok: true;
+  destination: DestinationRow;
+  [key: string]: unknown;
+}
+
+/** Result of client.removeDestination — wraps the backend DELETE response
+ *  shape ({ok: true}). Backend returns 404 with {error: "destination not
+ *  found"} when the destination is already gone OR the form is not owned;
+ *  request<T> turns that into a GopigeonError(404, ..., "destination not
+ *  found"). Callers wanting "already-gone-is-not-an-error" semantics catch
+ *  the 404 themselves (mirror inspectFormStatus's pattern). */
+export interface RemoveDestinationResult {
+  ok: true;
+  [key: string]: unknown;
+}
+
 export interface FormRow {
   id: string;
   user_id: string | null;
@@ -297,6 +350,62 @@ export const client = {
     return request<GetSubmissionsResult>(
       `/api/forms/${encodeURIComponent(formId)}/submissions${q ? "?" + q : ""}`,
       { method: "GET", bearer: key },
+    );
+  },
+
+  /** GET /api/forms/:id/destinations — v1.4 DEST-02 / DEST-03 read surface.
+   *  Requires GOPIGEON_API_KEY. Returns the destinations for an owned endpoint
+   *  with secrets redacted per DEST-03 (signing_secret, slack/discord
+   *  webhook_url, and any enc:v1: leak are replaced with the literal string
+   *  "<redacted>"). Used by MCP list_destinations (Plan 20-05). */
+  async listDestinations(formId: string): Promise<ListDestinationsResult> {
+    const key = apiKey();
+    if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
+    return request<ListDestinationsResult>(
+      `/api/forms/${encodeURIComponent(formId)}/destinations`,
+      { method: "GET", bearer: key },
+    );
+  },
+
+  /** POST /api/forms/:id/destinations — v1.4 DEST-02 write surface. Requires
+   *  GOPIGEON_API_KEY. Adds a single destination (email/managed-email/slack/
+   *  discord/webhook) to an owned endpoint. Backend rejects `cc`/`bcc` keys
+   *  in config with 400 + _help (DEST-06 N-destinations pattern); backend
+   *  rejects free-tier requests for slack/discord/webhook with 403 + _help
+   *  (existing per-plan allowed_destination_types gate). Response is the
+   *  created destination, redacted per DEST-03. Used by MCP add_destination
+   *  (Plan 20-05). */
+  async addDestination(
+    formId: string,
+    spec: AddDestinationSpec,
+  ): Promise<AddDestinationResult> {
+    const key = apiKey();
+    if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
+    return request<AddDestinationResult>(
+      `/api/forms/${encodeURIComponent(formId)}/destinations`,
+      {
+        method: "POST",
+        contentType: "application/json",
+        bearer: key,
+        body: JSON.stringify(spec),
+      },
+    );
+  },
+
+  /** DELETE /api/forms/:id/destinations/:dest_id — v1.4 DEST-04. Requires
+   *  GOPIGEON_API_KEY. Removes a destination from an owned endpoint. Backend
+   *  returns 404 with {error: "destination not found"} on already-gone or
+   *  cross-user attempts; that surfaces as GopigeonError(404, ...). Used by
+   *  MCP remove_destination (Plan 20-05). */
+  async removeDestination(
+    formId: string,
+    destId: string,
+  ): Promise<RemoveDestinationResult> {
+    const key = apiKey();
+    if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
+    return request<RemoveDestinationResult>(
+      `/api/forms/${encodeURIComponent(formId)}/destinations/${encodeURIComponent(destId)}`,
+      { method: "DELETE", bearer: key },
     );
   },
 
