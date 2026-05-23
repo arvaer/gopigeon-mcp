@@ -301,8 +301,10 @@ export function registerAllTools(server: McpServer): void {
   // All three are OWNED-mode only — they require GOPIGEON_API_KEY to be set
   // and the endpoint_id must belong to the authenticated user (cross-user
   // requests return 404, no enumeration). The backend redacts secret-bearing
-  // fields (signing_secret on webhooks; webhook_url on slack/discord; any
-  // enc:v1: cleartext-leak — see DEST-03) in the GET / POST responses;
+  // fields (webhook `secret` — the actual key the adapter sends as
+  // X-Webhook-Secret; slack/discord `webhook_url`; email-adapter `api_key`/
+  // `smtp_pass`/`smtp_user`; nested `Authorization` in webhook `headers`;
+  // any enc:v1: cleartext-leak — see DEST-03) in the GET / POST responses;
   // agents must store secrets at create-time if they need them later.
   //
   // Multi-recipient email shape (DEST-06): N email destinations, one per
@@ -322,7 +324,7 @@ export function registerAllTools(server: McpServer): void {
         "Each destination is a separate fan-out target — submissions to the endpoint deliver to ALL active destinations.\n\n" +
         "Multi-recipient email pattern (DEST-06): call add_destination N times with type='managed-email' and config={to:'<addr>'}, one per recipient — true CC/BCC mail headers are not modeled in v1.4. Each recipient receives the submission as a primary recipient. Configs containing `cc` or `bcc` keys are REJECTED with HTTP 400 + a _help line pointing back at this pattern (silent ignore would be a worse failure mode).\n\n" +
         "Per-destination plan-tier gate: free-tier endpoints allow only `email` and `managed-email`; `slack`, `discord`, and `webhook` require Pro (returns 403 + _help on free).\n\n" +
-        "Secret handling: webhook signing_secret and slack/discord webhook_url are encrypted at rest (HARDEN-04 AES-256-GCM) and REDACTED in the response (`\"<redacted>\"`). The dispatcher reads the cleartext for HMAC signing — store your own copy at create-time if you need to verify outside the dispatcher path.\n\n" +
+        "Secret handling: webhook `secret` (sent as `X-Webhook-Secret` HTTP header by the dispatcher — shared-secret bearer pattern, NOT HMAC signature verification) and slack/discord `webhook_url`, plus email-adapter `api_key`/`smtp_pass`/`smtp_user`, are encrypted at rest (HARDEN-04 AES-256-GCM) and REDACTED in the response (`\"<redacted>\"`). Nested `Authorization` headers inside webhook `headers` are also redacted. The dispatcher reads the cleartext to forward the bearer header — store your own copy at create-time if you need it later (after redaction the value is irrecoverable from the API).\n\n" +
         "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 400 on missing `type` or unknown type (`type` must be one of email/managed-email/slack/discord/webhook), 400 on `cc`/`bcc` keys in config, 403 on free-tier requesting slack/discord/webhook OR on per-form destinations cap reached.\n\n" +
         "Idempotency: NOT idempotent — repeated calls create distinct destination rows. Use list_destinations to discover existing destinations before adding.",
       inputSchema: {
@@ -339,7 +341,7 @@ export function registerAllTools(server: McpServer): void {
         config: z
           .record(z.unknown())
           .describe(
-            "Type-specific config object. Examples: managed-email → {to: 'user@example.com', subject?: '...'}; webhook → {url: 'https://...', signing_secret?: 'sk_...', method?: 'POST'}; slack → {webhook_url: 'https://hooks.slack.com/...'}; discord → {webhook_url: 'https://discord.com/api/webhooks/...'}. CC/BCC keys are REJECTED — use the N-destinations pattern.",
+            "Type-specific config object. Examples: managed-email → {to: 'user@example.com', subject?: '...'}; webhook → {url: 'https://...', secret?: 'sk_...' (sent as X-Webhook-Secret header by the dispatcher; bearer pattern, not HMAC), method?: 'POST', headers?: {...} (Authorization values are redacted in responses)}; slack → {webhook_url: 'https://hooks.slack.com/...'}; discord → {webhook_url: 'https://discord.com/api/webhooks/...'}; email → {api_key: 'resend_...' OR smtp_user/smtp_pass: '...', from: '...', to: '...'} (all secret-bearing fields are redacted in responses). CC/BCC keys are REJECTED — use the N-destinations pattern.",
           ),
       },
       annotations: {
