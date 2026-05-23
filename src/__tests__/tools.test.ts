@@ -707,3 +707,64 @@ describe("update_endpoint tool — Phase 21 UPD-01 drift guard", () => {
     expect(matches.length).toBe(13);
   });
 });
+
+// WR-02r (Phase 21 iter-2 review): live-handler contract for the
+// update_endpoint success message. The iter-1 WR-03 fix relaxed
+// client.ts's empty-patch guard to allow patches like
+// {name: undefined, is_active: false} through. JSON.stringify drops
+// the undefined-valued key before the wire, so the backend only sees
+// {is_active: false}. The success message must mirror that filter —
+// reporting raw Object.keys(patch) would surface "name" as "patched"
+// when nothing about name actually changed, breaking the agent's
+// mental model and risking infinite retry loops.
+describe("update_endpoint tool — WR-02r live-handler success-message filter", () => {
+  let server: McpServer;
+  let fetchMock: MockedFetch;
+
+  beforeEach(() => {
+    vi.stubEnv("GOPIGEON_BASE_URL", "http://localhost:8090");
+    vi.stubEnv("GOPIGEON_API_KEY", "k_test_wr02r");
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    server = new McpServer({ name: "gopigeon-test-wr02r", version: "0.0.0" });
+    registerAllTools(server);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("filters undefined-valued keys from the 'fields patched' message", async () => {
+    fetchMock.mockResolvedValueOnce(
+      makeJsonResponse(200, {
+        ok: true,
+        form: {
+          id: "f_wr02r_demo01",
+          user_id: "u_test",
+          name: "unchanged",
+          allowed_origins: "*",
+          redirect_url: "",
+          is_active: 0,
+        },
+      }),
+    );
+    const handler = getToolHandler(server, "update_endpoint");
+    const result = await handler({
+      endpoint_id: "f_wr02r_demo01",
+      patch: { name: undefined, is_active: false },
+    });
+
+    expect(result.isError).toBeFalsy();
+    const text = result.content?.[0]?.text ?? "";
+    // is_active reached the wire — agent must see it as patched.
+    expect(text).toContain("is_active");
+    // name was {name: undefined} — JSON.stringify dropped it before the
+    // wire. The success message must NOT claim name was patched.
+    // Match the "fields patched: ..." sentence specifically (form.name
+    // legitimately appears later in the "Post-update state" line).
+    const fieldsLine = text.match(/fields patched: ([^.\n]*)\./)?.[1] ?? "";
+    expect(fieldsLine).toContain("is_active");
+    expect(fieldsLine).not.toContain("name");
+  });
+});

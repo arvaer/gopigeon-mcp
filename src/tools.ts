@@ -587,7 +587,17 @@ export function registerAllTools(server: McpServer): void {
           endpoint_id,
           patch as UpdateEndpointPatch,
         );
-        const fields = Object.keys(patch);
+        // WR-02r (Phase 21 iter-2 review): only report fields whose value was
+        // not undefined — matches client.ts:485 nonUndefinedKeys filter so the
+        // success message reflects what actually reached the wire. JSON.stringify
+        // drops undefined-valued keys before transmission, so reporting raw
+        // Object.keys(patch) (e.g. "name, is_active" for {name: undefined,
+        // is_active: false}) misleads the agent into thinking `name` changed
+        // when only `is_active` was written — risks an infinite retry loop
+        // when a follow-up read shows `name` unchanged.
+        const fields = Object.keys(patch).filter(
+          (k) => (patch as Record<string, unknown>)[k] !== undefined,
+        );
         return {
           content: [
             {
