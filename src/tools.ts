@@ -7,6 +7,8 @@ import {
   GopigeonError,
   type CreateOwnedFormBody,
   type DestinationSpec,
+  type AddDestinationSpec,
+  type DestinationRow,
 } from "./client.js";
 
 const API_KEY_MISSING_MSG =
@@ -33,7 +35,7 @@ export function registerAllTools(server: McpServer): void {
       description:
         "Create a Gopigeon endpoint. Two modes based on whether GOPIGEON_API_KEY is set in the MCP environment.\n\n" +
         "ANONYMOUS mode (GOPIGEON_API_KEY UNSET) — calls POST /new. Creates an unclaimed endpoint; recipient becomes the claim-token holder on first real submission via a one-click magic-link email. Lifecycle: 50-submission lifetime trial cap, 30-day no-activity TTL, single managed-email destination only. No account required. Backwards-compatible with v1.3 behavior.\n\n" +
-        "OWNED mode (GOPIGEON_API_KEY SET) — calls POST /api/forms with Bearer auth. Creates a normal claimed endpoint (user_id set, no claim email, no trial cap, no TTL), optionally with one or more destinations wired at creation time via the `destinations` array (typed: email/managed-email/slack/discord/webhook) OR via the `recipient` shorthand (creates one managed-email destination). Free-tier endpoints have a 50 submissions/month cap; over-quota submissions hard-block with HTTP 402 and auto-enqueue for replay on Pro upgrade (PRICE-04 shape preserved at the lower threshold). Pro tier 10,000 submissions/month. Free tier allows only email + managed-email destinations; slack/discord/webhook require Pro.\n\n" +
+        "OWNED mode (GOPIGEON_API_KEY SET) — calls POST /api/forms with Bearer auth. Creates a normal claimed endpoint (user_id set, no claim email, no trial cap, no TTL), optionally with one or more destinations wired at creation time via the `destinations` array (typed: email/managed-email/slack/discord/webhook) OR via the `recipient` shorthand (creates one managed-email destination). Free-tier endpoints have a 50 submissions/month cap; over-quota submissions hard-block with HTTP 402 and auto-enqueue for replay on Pro upgrade (PRICE-04 shape preserved at the lower threshold). Pro tier 10,000 submissions/month. Free tier allows only email + managed-email destinations; slack/discord/webhook require Pro. Multi-recipient pattern (DEST-06): for multiple email recipients, supply a `destinations` array with one `managed-email` entry per recipient (or call `add_destination` after creation, N times). True CC/BCC mail headers are not modeled in v1.4 — each recipient receives the submission as a primary recipient. Configs containing `cc` or `bcc` keys are rejected with HTTP 400 + a _help line pointing back at the N email destinations pattern.\n\n" +
         "Use the `name`, `allowed_origins`, and `redirect_url` fields on the owned path to configure the endpoint inline (skipped on anonymous; auto-named there).\n\n" +
         "Failure modes: 400 on missing name (owned path), 400 on both `recipient` and `destinations` supplied (owned path), 403 on free-tier user requesting slack/discord/webhook, 403 on plan form-count limit reached, 401 on invalid API key (owned path), 429 on per-IP rate-limit (anonymous path; 10 creations/hour).\n\n" +
         "Idempotency: create_endpoint is NOT idempotent — repeated calls create distinct endpoints. Use list_endpoints to discover existing owned endpoints, or inspect_endpoint to probe by ID before creating.\n\n" +
@@ -274,6 +276,218 @@ export function registerAllTools(server: McpServer): void {
             {
               type: "text",
               text: `Page ${result.pagination.page}/${result.pagination.total_pages} · ${result.submissions.length} of ${result.pagination.total} submissions`,
+            },
+          ],
+          structuredContent: result,
+        };
+      } catch (err) {
+        const msg = err instanceof GopigeonError ? err.message : String(err);
+        return {
+          content: [{ type: "text", text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  // ==========================================================================
+  // v1.4 Phase 20 Tier-2a — Destinations CRUD MCP tools (DEST-02 / DEST-03 / DEST-04).
+  //
+  // Three new tools wrap the now-API-key-reachable destinations CRUD surface:
+  //   - add_destination    (POST /api/forms/:id/destinations,    DEST-02)
+  //   - list_destinations  (GET  /api/forms/:id/destinations,    DEST-03)
+  //   - remove_destination (DELETE /api/forms/:id/destinations/:dest_id, DEST-04)
+  //
+  // All three are OWNED-mode only — they require GOPIGEON_API_KEY to be set
+  // and the endpoint_id must belong to the authenticated user (cross-user
+  // requests return 404, no enumeration). The backend redacts secret-bearing
+  // fields (signing_secret on webhooks; webhook_url on slack/discord; any
+  // enc:v1: cleartext-leak — see DEST-03) in the GET / POST responses;
+  // agents must store secrets at create-time if they need them later.
+  //
+  // Multi-recipient email shape (DEST-06): N email destinations, one per
+  // recipient. CC/BCC headers are NOT modeled in v1.4; the backend validator
+  // rejects configs containing `cc`/`bcc` keys with 400 + a _help line
+  // pointing at this pattern.
+  // ==========================================================================
+
+  // -------- add_destination (API key required; not idempotent) --------
+  server.registerTool(
+    "add_destination",
+    {
+      title: "Add a destination to a Gopigeon endpoint",
+      description:
+        "Add a destination (email / managed-email / slack / discord / webhook) to an OWNED endpoint. " +
+        "Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration). " +
+        "Each destination is a separate fan-out target — submissions to the endpoint deliver to ALL active destinations.\n\n" +
+        "Multi-recipient email pattern (DEST-06): call add_destination N times with type='managed-email' and config={to:'<addr>'}, one per recipient — true CC/BCC mail headers are not modeled in v1.4. Each recipient receives the submission as a primary recipient. Configs containing `cc` or `bcc` keys are REJECTED with HTTP 400 + a _help line pointing back at this pattern (silent ignore would be a worse failure mode).\n\n" +
+        "Per-destination plan-tier gate: free-tier endpoints allow only `email` and `managed-email`; `slack`, `discord`, and `webhook` require Pro (returns 403 + _help on free).\n\n" +
+        "Secret handling: webhook signing_secret and slack/discord webhook_url are encrypted at rest (HARDEN-04 AES-256-GCM) and REDACTED in the response (`\"<redacted>\"`). The dispatcher reads the cleartext for HMAC signing — store your own copy at create-time if you need to verify outside the dispatcher path.\n\n" +
+        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 400 on missing `type` or unknown type (`type` must be one of email/managed-email/slack/discord/webhook), 400 on `cc`/`bcc` keys in config, 403 on free-tier requesting slack/discord/webhook OR on per-form destinations cap reached.\n\n" +
+        "Idempotency: NOT idempotent — repeated calls create distinct destination rows. Use list_destinations to discover existing destinations before adding.",
+      inputSchema: {
+        endpoint_id: z
+          .string()
+          .describe(
+            "The form_id of the OWNED endpoint to attach the destination to (e.g. `f_abc123def456xyz0`). Must be owned by the authenticated user — cross-user returns 404.",
+          ),
+        type: z
+          .enum(["email", "managed-email", "slack", "discord", "webhook"])
+          .describe(
+            "Destination type. Free-tier endpoints accept only `email` and `managed-email`; slack/discord/webhook require Pro (returns 403 on free).",
+          ),
+        config: z
+          .record(z.unknown())
+          .describe(
+            "Type-specific config object. Examples: managed-email → {to: 'user@example.com', subject?: '...'}; webhook → {url: 'https://...', signing_secret?: 'sk_...', method?: 'POST'}; slack → {webhook_url: 'https://hooks.slack.com/...'}; discord → {webhook_url: 'https://discord.com/api/webhooks/...'}. CC/BCC keys are REJECTED — use the N-destinations pattern.",
+          ),
+      },
+      annotations: {
+        // add_destination mutates state — each call creates a new destination row.
+        idempotentHint: false,
+        // No readOnlyHint — add_destination is a write.
+      },
+    },
+    async ({ endpoint_id, type, config }) => {
+      if (!hasApiKey()) {
+        return {
+          content: [{ type: "text", text: API_KEY_MISSING_MSG }],
+          isError: true,
+        };
+      }
+      try {
+        const spec: AddDestinationSpec = { type, config };
+        const result = await client.addDestination(endpoint_id, spec);
+        const dest: DestinationRow = result.destination;
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Added destination ${dest.id} (type=${dest.type}) to endpoint ${endpoint_id}.\n` +
+                `Config (with secrets redacted): ${dest.config}\n` +
+                `The next submission to ${endpoint_id} will fan out to this destination.`,
+            },
+          ],
+          structuredContent: result,
+        };
+      } catch (err) {
+        const msg = err instanceof GopigeonError ? err.message : String(err);
+        return {
+          content: [{ type: "text", text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  // -------- list_destinations (API key required; read-only + idempotent) --------
+  server.registerTool(
+    "list_destinations",
+    {
+      title: "List destinations on a Gopigeon endpoint",
+      description:
+        "List the destinations attached to an OWNED endpoint (the fan-out targets that receive every submission). " +
+        "Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration).\n\n" +
+        "Secret redaction (DEST-03): the response masks secret-bearing config fields with the literal string `\"<redacted>\"`. Redacted fields: webhook `signing_secret`, slack/discord `webhook_url`, and any value with the `enc:v1:` prefix (defense-in-depth). The KEY is preserved so consumers know the field exists. If you need a secret value back, store it yourself at add_destination time — list_destinations is NOT an oracle for secret recovery.\n\n" +
+        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id. Returns `{destinations: []}` (empty array) when the form exists and is owned but has no destinations yet.\n\n" +
+        "Idempotency: yes — list_destinations is read-only and idempotent. Repeated calls return the same data (modulo concurrent add_destination / remove_destination by other clients).",
+      inputSchema: {
+        endpoint_id: z
+          .string()
+          .describe(
+            "The form_id of the OWNED endpoint to list destinations for (e.g. `f_abc123def456xyz0`). Must be owned by the authenticated user — cross-user returns 404.",
+          ),
+      },
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+      },
+    },
+    async ({ endpoint_id }) => {
+      if (!hasApiKey()) {
+        return {
+          content: [{ type: "text", text: API_KEY_MISSING_MSG }],
+          isError: true,
+        };
+      }
+      try {
+        const result = await client.listDestinations(endpoint_id);
+        const count = result.destinations.length;
+        const summary = result.destinations
+          .map(
+            (d: DestinationRow) =>
+              `  ${d.id} — type=${d.type} active=${d.is_active}`,
+          )
+          .join("\n");
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                count === 0
+                  ? `Endpoint ${endpoint_id} has no destinations.`
+                  : `Endpoint ${endpoint_id} has ${count} destination${count === 1 ? "" : "s"} (secrets redacted in config):\n${summary}`,
+            },
+          ],
+          structuredContent: result,
+        };
+      } catch (err) {
+        const msg = err instanceof GopigeonError ? err.message : String(err);
+        return {
+          content: [{ type: "text", text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  // -------- remove_destination (API key required; effect-idempotent) --------
+  server.registerTool(
+    "remove_destination",
+    {
+      title: "Remove a destination from a Gopigeon endpoint",
+      description:
+        "Remove a destination from an OWNED endpoint. Subsequent submissions will not fan out to the removed destination. " +
+        "Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration).\n\n" +
+        "Delivery semantics: removal takes effect at the NEXT submission — there is no in-flight cancellation (a submission already mid-dispatch when remove_destination is called will still deliver to the destination). For a reversible pause (without losing the destination's config), use the dashboard's PUT toggle on the destination's `is_active` flag — there is no MCP `update_destination` tool in v1.4 (deferred to v1.5+).\n\n" +
+        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 404 on `destination not found` (the destination was already removed, or it never existed under that ID). The 404 path is the canonical \"already-gone\" signal — agents idempotently retrying the call see consistent 404 after the first successful removal.\n\n" +
+        "Idempotency: effect-idempotent (yes). The first call removes the destination and returns 200; subsequent calls return 404 (`destination not found`). The end-state — destination removed — is identical across retries, which is the semantic the `idempotentHint: true` annotation reflects.",
+      inputSchema: {
+        endpoint_id: z
+          .string()
+          .describe(
+            "The form_id of the OWNED endpoint that holds the destination (e.g. `f_abc123def456xyz0`). Must be owned by the authenticated user — cross-user returns 404.",
+          ),
+        destination_id: z
+          .string()
+          .describe(
+            "The destination ID to remove (e.g. `dst_abc...`). Discover via list_destinations. 404 if the destination doesn't exist on this endpoint OR is already removed.",
+          ),
+      },
+      annotations: {
+        // remove_destination is effect-idempotent — repeated calls converge on
+        // "destination gone" (first call: 200, subsequent: 404 already-gone).
+        idempotentHint: true,
+        // No readOnlyHint — remove_destination mutates state on first call.
+      },
+    },
+    async ({ endpoint_id, destination_id }) => {
+      if (!hasApiKey()) {
+        return {
+          content: [{ type: "text", text: API_KEY_MISSING_MSG }],
+          isError: true,
+        };
+      }
+      try {
+        const result = await client.removeDestination(endpoint_id, destination_id);
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Removed destination ${destination_id} from endpoint ${endpoint_id}. ` +
+                `Next submission to ${endpoint_id} will not fan out to this destination.`,
             },
           ],
           structuredContent: result,
