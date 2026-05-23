@@ -475,11 +475,21 @@ export const client = {
   ): Promise<UpdateEndpointResult> {
     const key = apiKey();
     if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
-    if (Object.keys(patch).length === 0) {
+    // WR-03 (Phase 21 review): count only fields whose value is not undefined.
+    // The old `Object.keys(patch).length === 0` guard rejected literal {} but
+    // accepted {name: undefined}. Because JSON.stringify({name: undefined}) ===
+    // "{}", the wire body was empty, the backend's absent-sentinel logic saw
+    // NO fields supplied, and returned 200 with the unchanged form — a silent
+    // no-op that broke the documented "supply at least one of {name,
+    // redirect_url, allowed_origins, is_active}" contract.
+    const nonUndefinedKeys = Object.keys(patch).filter(
+      (k) => (patch as Record<string, unknown>)[k] !== undefined,
+    );
+    if (nonUndefinedKeys.length === 0) {
       throw new GopigeonError(
         0,
         null,
-        "updateEndpoint requires at least one field in the patch (name, redirect_url, allowed_origins, or is_active)",
+        "updateEndpoint requires at least one field in the patch (name, redirect_url, allowed_origins, or is_active) with a defined value",
       );
     }
     return request<UpdateEndpointResult>(
