@@ -1,6 +1,11 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, vi, afterEach, beforeAll } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerAllTools } from "../tools.js";
+
+const TEST_DIR = fileURLToPath(new URL(".", import.meta.url));
+const toolsTsPath = `${TEST_DIR}/../tools.ts`;
 
 // We test the tool callback signatures by constructing a real McpServer
 // and poking at the tools it registered. We mock global.fetch to stand in
@@ -611,5 +616,94 @@ describe("Gopigeon MCP tools", () => {
       // Sibling-tools pointer should mention add_destination explicitly
       expect(desc).toMatch(/add_destination/);
     });
+  });
+});
+
+describe("update_endpoint tool — Phase 21 UPD-01 drift guard", () => {
+  // The drift guard reads the tools.ts source file directly (no live MCP
+  // server) and asserts the description + annotations match what
+  // CONTEXT.md UPD-01 locked. A future edit that renames the canonical
+  // error message OR drops a quality-bar marker fails this gate.
+
+  let src: string;
+
+  beforeAll(() => {
+    src = readFileSync(toolsTsPath, "utf8");
+  });
+
+  it("registers update_endpoint as a server.registerTool", () => {
+    expect(src).toContain('"update_endpoint",');
+    // The registration line must be inside a server.registerTool call —
+    // grep for the registerTool call immediately preceding "update_endpoint".
+    const idx = src.indexOf('"update_endpoint",');
+    expect(idx).toBeGreaterThan(0);
+    const before = src.slice(Math.max(0, idx - 200), idx);
+    expect(before).toMatch(/server\.registerTool\(\s*$/);
+  });
+
+  it("annotates idempotentHint: true (UPD-01 contract)", () => {
+    // Locate the update_endpoint registration block, scoped to the next ");"
+    // (we assume the file's registerTool blocks close cleanly with "  );").
+    const startIdx = src.indexOf('"update_endpoint",');
+    const endIdx = src.indexOf("\n  );", startIdx);
+    expect(startIdx).toBeGreaterThan(0);
+    expect(endIdx).toBeGreaterThan(startIdx);
+    const block = src.slice(startIdx, endIdx);
+    expect(block).toContain("idempotentHint: true");
+  });
+
+  it("does NOT annotate readOnlyHint (update_endpoint is a mutation)", () => {
+    const startIdx = src.indexOf('"update_endpoint",');
+    const endIdx = src.indexOf("\n  );", startIdx);
+    const block = src.slice(startIdx, endIdx);
+    // Check for the annotation assignment `readOnlyHint:` (with colon), not the
+    // comment string "No readOnlyHint" which legitimately appears in the block.
+    expect(block).not.toMatch(/readOnlyHint\s*:/);
+  });
+
+  it("description carries the 5 quality-bar markers (CONTEXT.md UPD-01)", () => {
+    const startIdx = src.indexOf('"update_endpoint",');
+    const endIdx = src.indexOf("\n  );", startIdx);
+    const block = src.slice(startIdx, endIdx);
+    // 1. OWNED mode statement
+    expect(block).toMatch(/OWNED|owned endpoint/);
+    // 2. GOPIGEON_API_KEY
+    expect(block).toContain("GOPIGEON_API_KEY");
+    // 3. Failure modes
+    expect(block).toContain("Failure modes");
+    // 4. Idempotency
+    expect(block).toMatch(/Idempotency|idempotent/);
+    // 5. Patch-vs-replace semantics
+    expect(block).toMatch(/only the supplied fields|omitted fields|Patch semantics/);
+  });
+
+  it("description enumerates all 4 update-mutable field names", () => {
+    const startIdx = src.indexOf('"update_endpoint",');
+    const endIdx = src.indexOf("\n  );", startIdx);
+    const block = src.slice(startIdx, endIdx);
+    expect(block).toContain("name");
+    expect(block).toContain("redirect_url");
+    expect(block).toContain("allowed_origins");
+    expect(block).toContain("is_active");
+  });
+
+  it("description names the 401 + 404 failure codes", () => {
+    const startIdx = src.indexOf('"update_endpoint",');
+    const endIdx = src.indexOf("\n  );", startIdx);
+    const block = src.slice(startIdx, endIdx);
+    expect(block).toContain("401");
+    expect(block).toContain("404");
+  });
+
+  it("description references the canonical empty-patch error message (drift-guard with client.ts)", () => {
+    const startIdx = src.indexOf('"update_endpoint",');
+    const endIdx = src.indexOf("\n  );", startIdx);
+    const block = src.slice(startIdx, endIdx);
+    expect(block).toContain("updateEndpoint requires at least one field in the patch");
+  });
+
+  it("tools.ts has exactly 13 server.registerTool calls (9 baseline + 3 Phase-20 + 1 Phase-21)", () => {
+    const matches = src.match(/server\.registerTool\(/g) ?? [];
+    expect(matches.length).toBe(13);
   });
 });
