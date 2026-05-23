@@ -177,6 +177,45 @@ export interface RemoveDestinationResult {
   [key: string]: unknown;
 }
 
+/** Patch shape for client.updateEndpoint — every field optional, only
+ *  supplied fields are updated server-side (UPD-01 idempotency contract).
+ *  Backend uses absent-key sentinels (Plan 21-01) to distinguish "field
+ *  omitted" from "field set to null/false/empty"; this client preserves
+ *  the distinction by passing JSON.stringify(patch) through unchanged
+ *  (JSON.stringify omits undefined-valued keys naturally).
+ *
+ *  Field semantics:
+ *  - name: display name in the dashboard + list_endpoints. Empty string
+ *    is a valid clear (renames to "").
+ *  - redirect_url: post-submission 303 target. Empty string clears the
+ *    redirect (browser sees the JSON response instead of a redirect).
+ *  - allowed_origins: CORS allowlist. Empty string or "*" both mean
+ *    "no restriction".
+ *  - is_active: false disables submission acceptance — POST /f/:id starts
+ *    returning 403. true re-enables. The pre-v1.4 backend silently dropped
+ *    `false` due to a (when value ...) bug fixed by Plan 21-01.
+ *
+ *  Out of scope for v1.4: rate_limit field (deferred — the backend accepts
+ *  it but no MCP-tool surface yet).
+ */
+export interface UpdateEndpointPatch {
+  name?: string;
+  redirect_url?: string;
+  allowed_origins?: string;
+  is_active?: boolean;
+}
+
+/** Result of client.updateEndpoint — wraps the backend PUT response
+ *  shape ({ok: true, form: FormRow}). The `.form` field is the FULL
+ *  post-update form row (all columns); consumers can compare pre/post
+ *  to assert idempotency (UPD-01: re-applying the same patch produces
+ *  no observable diff in the form row). */
+export interface UpdateEndpointResult {
+  ok: true;
+  form: FormRow;
+  [key: string]: unknown;
+}
+
 export interface FormRow {
   id: string;
   user_id: string | null;
@@ -406,6 +445,51 @@ export const client = {
     return request<RemoveDestinationResult>(
       `/api/forms/${encodeURIComponent(formId)}/destinations/${encodeURIComponent(destId)}`,
       { method: "DELETE", bearer: key },
+    );
+  },
+
+  /** PUT /api/forms/:id — v1.4 UPD-01 update_endpoint write surface. Requires
+   *  GOPIGEON_API_KEY. Patches the supplied fields on an OWNED endpoint;
+   *  omitted fields are PRESERVED (absent-key sentinel pattern — backend
+   *  Plan 21-01 fix). The 4 update-mutable fields are name / redirect_url /
+   *  allowed_origins / is_active.
+   *
+   *  Idempotency (UPD-01 contract): re-applying the same patch produces no
+   *  observable DB diff. SQLite UPDATE with identical column values is a
+   *  no-op at the page-cache level; the wrapped FormRow returned on the
+   *  second call is byte-identical to the first. Plan 21-05's bash test
+   *  asserts this end-to-end.
+   *
+   *  Empty-patch handling: throws GopigeonError(0, ..., "updateEndpoint
+   *  requires at least one field in the patch") CLIENT-SIDE before the
+   *  network call. Saves a round-trip; mirrors Phase 19's recipient-OR-
+   *  destinations mutex pre-check style.
+   *
+   *  Backend errors: 401 missing/invalid key, 404 cross-user endpoint_id.
+   *  Field-type validation (e.g. is_active must be boolean) is NOT enforced
+   *  by the v1.4 backend (deferred to v1.5+); the client passes the patch
+   *  through unchanged. */
+  async updateEndpoint(
+    formId: string,
+    patch: UpdateEndpointPatch,
+  ): Promise<UpdateEndpointResult> {
+    const key = apiKey();
+    if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
+    if (Object.keys(patch).length === 0) {
+      throw new GopigeonError(
+        0,
+        null,
+        "updateEndpoint requires at least one field in the patch (name, redirect_url, allowed_origins, or is_active)",
+      );
+    }
+    return request<UpdateEndpointResult>(
+      `/api/forms/${encodeURIComponent(formId)}`,
+      {
+        method: "PUT",
+        contentType: "application/json",
+        bearer: key,
+        body: JSON.stringify(patch),
+      },
     );
   },
 
