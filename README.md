@@ -4,13 +4,20 @@ MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints + d
 
 ## Tools
 
-Thirteen stdio tools across three surfaces.
+Thirteen stdio tools across four surfaces.
 
-### Forms (3 tools)
+### Forms (5 tools)
 
-- `create_endpoint` — no auth; create an anonymous Gopigeon endpoint (supports `dry_run: true` for forward-compat — see note below)
-- `get_submissions` — requires `GOPIGEON_API_KEY`; read submissions you own
-- `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own
+- `create_endpoint` — anonymous claim flow by default; **owned mode when `GOPIGEON_API_KEY` is set** (no claim email, no 30-day TTL — the form belongs to the authenticated user immediately). Supports `dry_run: true` for forward-compat (see note below).
+- `update_endpoint` — requires `GOPIGEON_API_KEY`; patch shape — only the supplied fields are applied (`name`, `redirect_url`, `allowed_origins`, `is_active`). Omitted fields are preserved; re-applying the same patch is byte-identical (idempotent).
+- `get_submissions` — requires `GOPIGEON_API_KEY`; read submissions on endpoints you own.
+- `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own. `readOnlyHint: true, idempotentHint: true`.
+- `add_destination` — requires `GOPIGEON_API_KEY`; attach an email / slack / discord / webhook destination to an owned endpoint. CC/BCC unsupported — use N email destinations instead.
+
+### Destinations (2 tools)
+
+- `list_destinations` — requires `GOPIGEON_API_KEY`; list destinations on an owned endpoint. Secrets (signing secrets, full webhook URLs) are redacted in the response. `readOnlyHint: true, idempotentHint: true`.
+- `remove_destination` — requires `GOPIGEON_API_KEY`; idempotent — removing an already-removed destination returns success (no error).
 
 ### Queues (5 tools, post-v1.0 surface)
 
@@ -25,6 +32,14 @@ Thirteen stdio tools across three surfaces.
 - `inspect_endpoint` — no auth; no-side-effect probe; prefix-dispatches on `f_*` (form) / `q_*` (queue) IDs; v1.3 verifiability primitive paired with `dry_run`
 
 ## Quota
+
+### Forms
+
+**Free tier: 50 submissions/month per form endpoint.**
+
+On exceed, the form submission endpoint returns HTTP 402 with `auto_enqueued: true` — the submission is durably persisted server-side and will replay automatically when the form owner upgrades to Pro. PRICE-04 shape preserved at the lower threshold (form-side cap was 500 submissions/month in v1.3; v1.4 drops to 50 to mirror the queue free-tier strictness).
+
+### Queues
 
 **Free tier: 100 messages/month per user across all queues.**
 
@@ -108,13 +123,13 @@ Prefer to wire the MCP server up by hand? The manual installs are below.
 
 ```bash
 # Anonymous mode — create_endpoint + create_queue only
-claude mcp add --transport stdio gopigeon -- npx -y @gopigeon/mcp@^0.3.0
+claude mcp add --transport stdio gopigeon -- npx -y @gopigeon/mcp@^0.4.0
 
 # With form API key for get_submissions + list_endpoints
-claude mcp add --transport stdio --env GOPIGEON_API_KEY=YOUR_KEY gopigeon -- npx -y @gopigeon/mcp@^0.3.0
+claude mcp add --transport stdio --env GOPIGEON_API_KEY=YOUR_KEY gopigeon -- npx -y @gopigeon/mcp@^0.4.0
 
 # With queue API key for publish/pull/ack
-claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -- npx -y @gopigeon/mcp@^0.3.0
+claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -- npx -y @gopigeon/mcp@^0.4.0
 ```
 
 ## Install (Cursor / generic JSON config)
@@ -125,7 +140,7 @@ claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -
     "gopigeon": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@gopigeon/mcp@^0.3.0"],
+      "args": ["-y", "@gopigeon/mcp@^0.4.0"],
       "env": {
         "GOPIGEON_API_KEY": "${GOPIGEON_API_KEY}",
         "GOPIGEON_QUEUE_API_KEY": "${GOPIGEON_QUEUE_API_KEY}"
