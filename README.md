@@ -1,10 +1,10 @@
 # @gopigeon/mcp
 
-MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints + durable queues for AI coding agents. Nine stdio tools, zero signup.
+MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints + durable queues for AI coding agents. Thirteen stdio tools, zero signup.
 
 ## Tools
 
-Nine stdio tools across three surfaces.
+Thirteen stdio tools across three surfaces.
 
 ### Forms (3 tools)
 
