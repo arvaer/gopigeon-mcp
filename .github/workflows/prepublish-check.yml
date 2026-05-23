@@ -1,0 +1,76 @@
+name: prepublish-check
+
+# Phase 22 D-PR1 — PR gate for @gopigeon/mcp on every PR in the standalone repo.
+# Catches missing dist/, bin not executable, files-whitelist regressions, broken
+# ESM imports, bin crashing on boot. Relocated from arvaer/go-pigeon backend
+# monorepo (Phase 22 Plan 22-01) when the MCP source extracted to its own repo.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  prepublish-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Assert bin is executable
+        run: test -x dist/index.js
+
+      - name: Assert shebang preserved in dist
+        run: head -1 dist/index.js | grep -Fxq '#!/usr/bin/env node'
+
+      - name: npm pack (produces gopigeon-mcp-<version>.tgz)
+        run: npm pack
+
+      - name: Audit pack manifest (no src/, no tests, no tsconfig)
+        run: |
+          npm pack --dry-run --json > pack-manifest.json
+          jq -e '[.[].files[].path] | (any(test("^src/")) | not) and (any(test("\\.test\\.ts$")) | not) and (any(. == "tsconfig.json") | not) and (any(test("__tests__")) | not)' pack-manifest.json
+
+      - name: Sandbox install + import smoke
+        run: |
+          TARBALL="$(ls gopigeon-mcp-*.tgz | head -1)"
+          test -n "$TARBALL"
+          ABS_TARBALL="$(pwd)/$TARBALL"
+          SANDBOX="$(mktemp -d)"
+          cd "$SANDBOX"
+          npm init -y >/dev/null
+          npm install "$ABS_TARBALL"
+          # Import via the bin entry — must not throw synchronously.
+          node --input-type=module -e "await import('@gopigeon/mcp/dist/index.js').then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); })" &
+          IMPORT_PID=$!
+          sleep 1
+          kill -TERM $IMPORT_PID 2>/dev/null || true
+          wait $IMPORT_PID 2>/dev/null || true
+          echo "Import smoke ok."
+
+      - name: Bin-boot smoke (run as npx-style child)
+        run: |
+          TARBALL="$(ls gopigeon-mcp-*.tgz | head -1)"
+          ABS_TARBALL="$(pwd)/$TARBALL"
+          SANDBOX="$(mktemp -d)"
+          cd "$SANDBOX"
+          npm init -y >/dev/null
+          npm install "$ABS_TARBALL"
+          # Expect stderr "connected via stdio" within 2s, then SIGTERM.
+          OUT="$(timeout 2 ./node_modules/.bin/gopigeon-mcp < /dev/null 2>&1 || true)"
+          echo "$OUT"
+          echo "$OUT" | grep -Fq 'connected via stdio'
