@@ -502,4 +502,104 @@ describe("Gopigeon MCP tools", () => {
       expect(result.isError).toBe(true);
     });
   });
+
+  describe("v1.4 Phase 20 — destinations tools description + annotation drift guard", () => {
+    // Helpers — get the registered tools dictionary from the McpServer instance.
+    // Mirrors the Phase 19 OWN-04 drift guard pattern.
+    function registeredTools(s: any): Record<string, any> {
+      return s._registeredTools ?? s.registeredTools ?? {};
+    }
+
+    it("add_destination — description contains the 5 quality-bar elements + CC/BCC pattern note", () => {
+      const tools = registeredTools(server);
+      const desc: string = tools["add_destination"]?.description ?? "";
+      // (1) Owned-mode signal
+      expect(desc).toMatch(/OWNED|owned-endpoint only|owned endpoint/i);
+      // (2) GOPIGEON_API_KEY mention
+      expect(desc).toMatch(/GOPIGEON_API_KEY/);
+      // (3) Failure modes with HTTP codes
+      expect(desc).toMatch(/Failure modes/);
+      expect(desc).toMatch(/40[0134]/);
+      // (4) Idempotency note matching the annotation
+      expect(desc).toMatch(/Idempotency.*NOT idempotent|not idempotent/i);
+      // (5) CC/BCC N-destinations pattern note (DEST-06)
+      expect(desc).toMatch(
+        /N email destinations|Multi-recipient pattern|cc.*bcc.*not modeled|managed-email.*per recipient/i,
+      );
+      // Type vocabulary inline
+      expect(desc).toMatch(
+        /email.*managed-email.*slack.*discord.*webhook|email \/ managed-email \/ slack \/ discord \/ webhook/,
+      );
+      // Redaction note (since add_destination's response is redacted)
+      expect(desc).toMatch(/<redacted>|redact/i);
+    });
+
+    it("add_destination — annotations: idempotentHint:false, NO readOnlyHint", () => {
+      const tools = registeredTools(server);
+      const annot = tools["add_destination"]?.annotations ?? {};
+      expect(annot.idempotentHint).toBe(false);
+      expect(annot.readOnlyHint).toBeUndefined();
+    });
+
+    it("list_destinations — description contains the 5 quality-bar elements + explicit redaction note", () => {
+      const tools = registeredTools(server);
+      const desc: string = tools["list_destinations"]?.description ?? "";
+      expect(desc).toMatch(/OWNED|owned-endpoint only|owned endpoint/i);
+      expect(desc).toMatch(/GOPIGEON_API_KEY/);
+      expect(desc).toMatch(/Failure modes/);
+      expect(desc).toMatch(/40[14]/);
+      // Idempotency note matching annotations: list_destinations IS idempotent + read-only
+      expect(desc).toMatch(
+        /Idempotency.*yes|read-only and idempotent|read.only.*idempotent/i,
+      );
+      // Redaction note explicitly mentions the literal <redacted> string + the v1.4 redaction set
+      expect(desc).toMatch(/<redacted>/);
+      expect(desc).toMatch(/signing_secret|webhook_url|secrets/i);
+    });
+
+    it("list_destinations — annotations: readOnlyHint:true AND idempotentHint:true", () => {
+      const tools = registeredTools(server);
+      const annot = tools["list_destinations"]?.annotations ?? {};
+      expect(annot.readOnlyHint).toBe(true);
+      expect(annot.idempotentHint).toBe(true);
+    });
+
+    it("remove_destination — description contains the 5 quality-bar elements + delivery semantics note", () => {
+      const tools = registeredTools(server);
+      const desc: string = tools["remove_destination"]?.description ?? "";
+      expect(desc).toMatch(/OWNED|owned-endpoint only|owned endpoint/i);
+      expect(desc).toMatch(/GOPIGEON_API_KEY/);
+      expect(desc).toMatch(/Failure modes/);
+      expect(desc).toMatch(/40[14]/);
+      expect(desc).toMatch(
+        /Idempotency.*effect-idempotent|effect.idempotent|idempotent/i,
+      );
+      // Delivery semantics — next submission, no in-flight cancellation
+      expect(desc).toMatch(/next submission|NEXT submission|in-flight/i);
+      // Already-gone 404 explanation
+      expect(desc).toMatch(
+        /already removed|already-gone|destination not found|already gone/i,
+      );
+    });
+
+    it("remove_destination — annotations: idempotentHint:true, NO readOnlyHint", () => {
+      const tools = registeredTools(server);
+      const annot = tools["remove_destination"]?.annotations ?? {};
+      expect(annot.idempotentHint).toBe(true);
+      expect(annot.readOnlyHint).toBeUndefined();
+    });
+
+    it("create_endpoint — description contains the CC/BCC N-destinations pattern addendum (DEST-06)", () => {
+      // The DEST-06 cross-tool consistency check: both add_destination and
+      // create_endpoint must surface the N-destinations pattern so agents
+      // reading either tool first encounter the same multi-recipient guidance.
+      const tools = registeredTools(server);
+      const desc: string = tools["create_endpoint"]?.description ?? "";
+      expect(desc).toMatch(
+        /N email destinations|Multi-recipient pattern|managed-email.*per recipient/i,
+      );
+      // Sibling-tools pointer should mention add_destination explicitly
+      expect(desc).toMatch(/add_destination/);
+    });
+  });
 });
