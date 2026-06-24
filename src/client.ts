@@ -177,6 +177,35 @@ export interface RemoveDestinationResult {
   [key: string]: unknown;
 }
 
+/** Patch shape for client.updateDestination — every field optional; only
+ *  supplied fields are written server-side. Mirrors the backend
+ *  PATCH/PUT /api/forms/:id/destinations/:did partial-update contract
+ *  (omitted fields preserved verbatim).
+ *
+ *  Field semantics:
+ *  - type: new destination type (email/managed-email/slack/discord/webhook).
+ *  - config: full replacement config object for the new/edited destination.
+ *    The backend re-encrypts secret-bearing fields at rest (HARDEN-04) and
+ *    redacts them in the response (DEST-03). `cc`/`bcc` keys are REJECTED
+ *    with 400 (DEST-06 — use the N-destinations pattern instead).
+ *  - is_active: 1 (active) or 0 (paused). The client converts a supplied
+ *    boolean to 1/0 before the wire call so the backend's SMALLINT column
+ *    receives a number (the destinations table has no boolean coercion). */
+export interface UpdateDestinationPatch {
+  type?: "email" | "managed-email" | "slack" | "discord" | "webhook";
+  config?: Record<string, unknown>;
+  is_active?: number | boolean;
+}
+
+/** Result of client.updateDestination — wraps the backend response shape
+ *  ({ok: true, destination: {...redacted...}}). The `.destination` field is
+ *  the FULL post-update row with secrets redacted per DEST-03. */
+export interface UpdateDestinationResult {
+  ok: true;
+  destination: DestinationRow;
+  [key: string]: unknown;
+}
+
 /** Patch shape for client.updateEndpoint — every field optional, only
  *  supplied fields are updated server-side (UPD-01 idempotency contract).
  *  Backend uses absent-key sentinels (Plan 21-01) to distinguish "field
@@ -445,6 +474,56 @@ export const client = {
     return request<RemoveDestinationResult>(
       `/api/forms/${encodeURIComponent(formId)}/destinations/${encodeURIComponent(destId)}`,
       { method: "DELETE", bearer: key },
+    );
+  },
+
+  /** PATCH /api/forms/:id/destinations/:dest_id — partial update of an owned
+   *  destination. Requires GOPIGEON_API_KEY. Only the supplied fields are
+   *  written; omitted fields are preserved (backend mirrors the form PUT
+   *  partial-update contract). Response is the post-update destination row,
+   *  redacted per DEST-03.
+   *
+   *  is_active normalization: a supplied boolean is converted to 1/0 here
+   *  before the wire call — the destinations table is a non-null SMALLINT
+   *  with no boolean coercion on the backend, so sending a raw `false` (which
+   *  jonathan parses to NIL) would be silently dropped by update-destination's
+   *  `(when is-active ...)` test. Numbers (1/0) pass through unchanged.
+   *
+   *  Empty-patch handling: throws GopigeonError(0, ...) CLIENT-SIDE before the
+   *  network call when no field has a defined value — mirrors updateEndpoint.
+   *
+   *  Backend errors: 401 missing/invalid key, 404 cross-user form or
+   *  destination not found, 400 on `cc`/`bcc` keys in config (DEST-06). */
+  async updateDestination(
+    formId: string,
+    destId: string,
+    patch: UpdateDestinationPatch,
+  ): Promise<UpdateDestinationResult> {
+    const key = apiKey();
+    if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
+    const nonUndefinedKeys = Object.keys(patch).filter(
+      (k) => (patch as Record<string, unknown>)[k] !== undefined,
+    );
+    if (nonUndefinedKeys.length === 0) {
+      throw new GopigeonError(
+        0,
+        null,
+        "updateDestination requires at least one field in the patch (type, config, or is_active) with a defined value",
+      );
+    }
+    // Normalize is_active boolean -> 1/0 (see doc comment above).
+    const wire: Record<string, unknown> = { ...patch };
+    if (typeof wire.is_active === "boolean") {
+      wire.is_active = wire.is_active ? 1 : 0;
+    }
+    return request<UpdateDestinationResult>(
+      `/api/forms/${encodeURIComponent(formId)}/destinations/${encodeURIComponent(destId)}`,
+      {
+        method: "PATCH",
+        contentType: "application/json",
+        bearer: key,
+        body: JSON.stringify(wire),
+      },
     );
   },
 

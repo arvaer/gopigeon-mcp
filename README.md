@@ -14,9 +14,10 @@ Thirteen stdio tools across four surfaces.
 - `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own. `readOnlyHint: true, idempotentHint: true`.
 - `add_destination` — requires `GOPIGEON_API_KEY`; attach an email / slack / discord / webhook destination to an owned endpoint. CC/BCC unsupported — use N email destinations instead.
 
-### Destinations (2 tools)
+### Destinations (3 tools)
 
 - `list_destinations` — requires `GOPIGEON_API_KEY`; list destinations on an owned endpoint. Secrets (signing secrets, full webhook URLs) are redacted in the response. `readOnlyHint: true, idempotentHint: true`.
+- `update_destination` — requires `GOPIGEON_API_KEY`; patch a destination's `type` / `config` / `is_active` in place (no delete-and-recreate). Use `{is_active: false}` to pause fan-out without losing config. Omitted fields are preserved. `idempotentHint: true`.
 - `remove_destination` — requires `GOPIGEON_API_KEY`; idempotent — removing an already-removed destination returns success (no error).
 
 ### Queues (5 tools, post-v1.0 surface)

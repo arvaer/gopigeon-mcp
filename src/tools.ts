@@ -10,6 +10,7 @@ import {
   type AddDestinationSpec,
   type DestinationRow,
   type UpdateEndpointPatch,
+  type UpdateDestinationPatch,
 } from "./client.js";
 
 const API_KEY_MISSING_MSG =
@@ -453,7 +454,7 @@ export function registerAllTools(server: McpServer): void {
       description:
         "Remove a destination from an OWNED endpoint. Subsequent submissions will not fan out to the removed destination. " +
         "Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration).\n\n" +
-        "Delivery semantics: removal takes effect at the NEXT submission — there is no in-flight cancellation (a submission already mid-dispatch when remove_destination is called will still deliver to the destination). For a reversible pause (without losing the destination's config), use the dashboard's PUT toggle on the destination's `is_active` flag — there is no MCP `update_destination` tool in v1.4 (deferred to v1.5+).\n\n" +
+        "Delivery semantics: removal takes effect at the NEXT submission — there is no in-flight cancellation (a submission already mid-dispatch when remove_destination is called will still deliver to the destination). For a reversible pause (without losing the destination's config), use the `update_destination` tool with `{is_active: false}` instead of removing — that retains the config and lets you re-enable later with `{is_active: true}`.\n\n" +
         "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 404 on `destination not found` (the destination was already removed, or it never existed under that ID). The 404 path is the canonical \"already-gone\" signal — agents idempotently retrying the call see consistent 404 after the first successful removal.\n\n" +
         "Idempotency: effect-idempotent (yes). The first call removes the destination and returns 200; subsequent calls return 404 (`destination not found`). The end-state — destination removed — is identical across retries, which is the semantic the `idempotentHint: true` annotation reflects.",
       inputSchema: {
@@ -491,6 +492,105 @@ export function registerAllTools(server: McpServer): void {
               text:
                 `Removed destination ${destination_id} from endpoint ${endpoint_id}. ` +
                 `Next submission to ${endpoint_id} will not fan out to this destination.`,
+            },
+          ],
+          structuredContent: result,
+        };
+      } catch (err) {
+        const msg = err instanceof GopigeonError ? err.message : String(err);
+        return {
+          content: [{ type: "text", text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  // -------- update_destination (API key required; idempotent re-application) --------
+  server.registerTool(
+    "update_destination",
+    {
+      title: "Update a destination on a Gopigeon endpoint",
+      description:
+        "Patch a destination on an OWNED endpoint (edit its type, config, or active state in place — no delete-and-recreate). " +
+        "Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration). Mutates state.\n\n" +
+        "Patch semantics: only the supplied fields are written; omitted fields are preserved verbatim. The three mutable fields are:\n" +
+        "  - `type` — destination type (email/managed-email/slack/discord/webhook). Changing type usually means you must also supply a matching `config`.\n" +
+        "  - `config` — FULL replacement config object (not a deep-merge). Secret-bearing fields are re-encrypted at rest (HARDEN-04) and REDACTED in the response (DEST-03). `cc`/`bcc` keys are REJECTED with 400 — use the N-destinations pattern (add_destination once per recipient).\n" +
+        "  - `is_active` — boolean. `false` pauses fan-out to this destination (the next submission skips it) without losing its config; `true` re-enables. The client converts the boolean to 1/0 for the backend SMALLINT column.\n\n" +
+        "Use this instead of remove_destination + add_destination when you want to reconfigure a destination (e.g. rotate a webhook secret, change the managed-email recipient, or pause/resume) while keeping the same destination ID.\n\n" +
+        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id OR `destination not found`, 400 on `cc`/`bcc` keys in config, 400 client-side on an empty patch (rejected before the network call). Discover destination IDs via list_destinations.\n\n" +
+        "Idempotency: YES — re-applying the same patch produces no observable diff. The annotation `idempotentHint: true` reflects this; an agent runtime re-issuing the call after a network blip is safe to retry.",
+      inputSchema: {
+        endpoint_id: z
+          .string()
+          .describe(
+            "The form_id of the OWNED endpoint that holds the destination (e.g. `f_abc123def456xyz0`). Must be owned by the authenticated user — cross-user returns 404.",
+          ),
+        destination_id: z
+          .string()
+          .describe(
+            "The destination ID to update (e.g. `dst_abc...`). Discover via list_destinations. 404 if it doesn't exist on this endpoint.",
+          ),
+        patch: z
+          .object({
+            type: z
+              .enum(["email", "managed-email", "slack", "discord", "webhook"])
+              .optional()
+              .describe(
+                "New destination type. Omit to preserve. When changing type, also supply a matching `config`.",
+              ),
+            config: z
+              .record(z.unknown())
+              .optional()
+              .describe(
+                "FULL replacement config object (not a deep-merge). Same shapes as add_destination (managed-email → {to}, webhook → {url, secret?, ...}, slack/discord → {webhook_url}, email → {api_key|smtp_*, from, to}). `cc`/`bcc` keys are rejected. Omit to preserve the existing config.",
+              ),
+            is_active: z
+              .union([z.boolean(), z.number()])
+              .optional()
+              .describe(
+                "New active state. `false`/`0` pauses fan-out to this destination (config retained); `true`/`1` re-enables. Accepts a boolean or the 0/1 number that list_destinations returns, so you can echo a read value straight back. Omit to preserve.",
+              ),
+          })
+          .describe(
+            "Patch object — supply at least one of {type, config, is_active}. Empty patch ({}) is rejected client-side. Omitted fields are preserved.",
+          ),
+      },
+      annotations: {
+        // update_destination is effect-idempotent — re-applying the same patch
+        // produces no observable diff. No readOnlyHint — it mutates state.
+        idempotentHint: true,
+      },
+    },
+    async ({ endpoint_id, destination_id, patch }) => {
+      if (!hasApiKey()) {
+        return {
+          content: [{ type: "text", text: API_KEY_MISSING_MSG }],
+          isError: true,
+        };
+      }
+      try {
+        const result = await client.updateDestination(
+          endpoint_id,
+          destination_id,
+          patch as UpdateDestinationPatch,
+        );
+        const dest: DestinationRow = result.destination;
+        // Report only fields whose value reached the wire (JSON.stringify drops
+        // undefined-valued keys) — mirrors update_endpoint's nonUndefined filter
+        // so the success message reflects what actually changed.
+        const fields = Object.keys(patch).filter(
+          (k) => (patch as Record<string, unknown>)[k] !== undefined,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Updated destination ${destination_id} on endpoint ${endpoint_id} — fields patched: ${fields.join(", ")}.\n` +
+                `Post-update state: type=${dest.type}, is_active=${dest.is_active}.\n` +
+                `Config (with secrets redacted): ${dest.config}`,
             },
           ],
           structuredContent: result,
