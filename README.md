@@ -8,9 +8,9 @@ Thirteen stdio tools across four surfaces.
 
 ### Forms (5 tools)
 
-- `create_endpoint` — anonymous claim flow by default; **owned mode when `GOPIGEON_API_KEY` is set** (no claim email, no 30-day TTL — the form belongs to the authenticated user immediately). Supports `dry_run: true` for forward-compat (see note below).
-- `update_endpoint` — requires `GOPIGEON_API_KEY`; patch shape — only the supplied fields are applied (`name`, `redirect_url`, `allowed_origins`, `is_active`). Omitted fields are preserved; re-applying the same patch is byte-identical (idempotent).
-- `get_submissions` — requires `GOPIGEON_API_KEY`; read submissions on endpoints you own.
+- `create_endpoint` — anonymous claim flow by default; **owned mode when `GOPIGEON_API_KEY` is set** (no claim email, no 30-day TTL — the form belongs to the authenticated user immediately). Pass `kind: "telemetry"` for a high-volume event endpoint (see [Telemetry endpoints](#telemetry-endpoints-v050)). Supports `dry_run: true` for forward-compat (see note below).
+- `update_endpoint` — requires `GOPIGEON_API_KEY`; patch shape — only the supplied fields are applied (`name`, `redirect_url`, `allowed_origins`, `is_active`). Omitted fields are preserved; re-applying the same patch is byte-identical (idempotent). Cannot change `kind`.
+- `get_submissions` — requires `GOPIGEON_API_KEY`; read submissions on endpoints you own. Pass `since` (ISO-8601 UTC) for incremental pulls (see [Incremental reads](#incremental-reads-v050)).
 - `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own. `readOnlyHint: true, idempotentHint: true`.
 - `add_destination` — requires `GOPIGEON_API_KEY`; attach an email / slack / discord / webhook destination to an owned endpoint. CC/BCC unsupported — use N email destinations instead.
 
@@ -40,6 +40,14 @@ Thirteen stdio tools across four surfaces.
 
 On exceed, the form submission endpoint returns HTTP 402 with `auto_enqueued: true` — the submission is durably persisted server-side and will replay automatically when the form owner upgrades to Pro. PRICE-04 shape preserved at the lower threshold (form-side cap was 500 submissions/month in v1.3; v1.4 drops to 50 to mirror the queue free-tier strictness).
 
+### Telemetry
+
+**Free tier: 5,000 events/month. Pro: 100,000 events/month.**
+
+Metered on a counter of its own — telemetry events never consume `submissions_per_month`, and form submissions never consume the telemetry allowance.
+
+On exceed, `POST /f/:id` returns HTTP 402 with `kind: "telemetry"`, `queued: false`, `will_replay_on_upgrade: false`. Unlike form endpoints there is **no auto-enqueue**: a telemetry endpoint has no destination to replay to, so holding the event would preserve nothing.
+
 ### Queues
 
 **Free tier: 100 messages/month per user across all queues.**
@@ -49,6 +57,48 @@ On exceed, `publish_to_queue` returns HTTP 402 with `auto_enqueued: true` — th
 For owned (Bearer-claimed) queues, the counter is per-user across every queue they own. For anonymous (unclaimed) queues, a separate per-source-IP counter applies; the envelope still persists, but replay requires the queue to be claimed AND the owner to upgrade.
 
 Read the full Free vs Pro section at [/docs/queues#free-vs-pro](https://gopigeon.dev/docs/queues#free-vs-pro).
+
+## Telemetry endpoints (v0.5.0+)
+
+For high-volume product events — clicks, page views, funnel steps — rather than leads. Create with `kind: "telemetry"` (owned mode only; the kind is fixed at creation):
+
+```jsonc
+// create_endpoint
+{ "name": "Site events", "kind": "telemetry" }
+```
+
+Submit to `/f/:id` exactly as with a form endpoint. What differs:
+
+| | Form endpoint | Telemetry endpoint |
+|---|---|---|
+| Counter | `submissions_per_month` | separate telemetry allowance |
+| Free / Pro | 50 / 10,000 per month | 5,000 / 100,000 per month |
+| Retention | 30 / 90 days | 7 / 30 days, actively swept |
+| Destinations | required to be useful | **refused** (400) |
+| Spam scoring | `_gotcha` honeypot evaluated | not scored; always `is_spam: 0` |
+| Over quota | 402 + auto-enqueue + replay on upgrade | 402, `queued: false` |
+
+The separation is the point: a click stream can never consume the quota that gates your lead delivery. `add_destination` against a telemetry endpoint returns 400 — the guard applies after creation as well as at creation.
+
+### Idempotency
+
+`POST /f/:id` accepts an optional `Idempotency-Key` header (max 255 printable ASCII characters, no spaces). A repeat carrying a key already seen on that endpoint stores nothing and returns the original `submission_id` with `idempotent_replay: true`, consuming no quota.
+
+This matters for fire-and-forget browser sends with `keepalive: true`, where the browser may retry on its own and inflate counts invisibly. Generate a fresh UUID per logical event; reuse it verbatim on retries of that event. Omit the header to opt out. A malformed key returns 400 rather than being ignored.
+
+## Incremental reads (v0.5.0+)
+
+`get_submissions` accepts `since` — an ISO-8601 UTC timestamp — returning only rows changed after that instant, oldest-first, plus `next_since` in the response. Store that watermark and pass it back on the next call.
+
+```jsonc
+// first call
+{ "form_id": "f_abc123def456xyz0", "since": "2026-08-01T00:00:00Z" }
+// response carries next_since — hand it back next time
+```
+
+The cursor runs over `updated_at`, not `created_at`, so it catches edits to older rows as well as new submissions. Without it every pull re-walks the full history and gets slower forever — the cost that makes telemetry volume painful to ingest.
+
+Rows carry `data` (raw JSON string, kept for backwards compatibility) **and** `data_parsed` (the same payload already decoded — prefer it), plus `created_at_iso` / `updated_at_iso` alongside the database-native timestamps.
 
 ## Verifiability (v0.3.0+)
 

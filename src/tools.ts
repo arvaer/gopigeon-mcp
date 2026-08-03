@@ -38,8 +38,9 @@ export function registerAllTools(server: McpServer): void {
         "Create a Gopigeon endpoint. Two modes based on whether GOPIGEON_API_KEY is set in the MCP environment.\n\n" +
         "ANONYMOUS mode (GOPIGEON_API_KEY UNSET) — calls POST /new. Creates an unclaimed endpoint; recipient becomes the claim-token holder on first real submission via a one-click magic-link email. Lifecycle: 50-submission lifetime trial cap, 30-day no-activity TTL, single managed-email destination only. No account required. Backwards-compatible with v1.3 behavior.\n\n" +
         "OWNED mode (GOPIGEON_API_KEY SET) — calls POST /api/forms with Bearer auth. Creates a normal claimed endpoint (user_id set, no claim email, no trial cap, no TTL), optionally with one or more destinations wired at creation time via the `destinations` array (typed: email/managed-email/slack/discord/webhook) OR via the `recipient` shorthand (creates one managed-email destination). Free-tier endpoints have a 50 submissions/month cap; over-quota submissions hard-block with HTTP 402 and auto-enqueue for replay on Pro upgrade (PRICE-04 shape preserved at the lower threshold). Pro tier 10,000 submissions/month. Free tier allows only email + managed-email destinations; slack/discord/webhook require Pro. Multi-recipient pattern (DEST-06): for multiple email recipients, supply a `destinations` array with one `managed-email` entry per recipient (or call `add_destination` after creation, N times). True CC/BCC mail headers are not modeled in v1.4 — each recipient receives the submission as a primary recipient. Configs containing `cc` or `bcc` keys are rejected with HTTP 400 + a _help line pointing back at the N email destinations pattern.\n\n" +
+        "TELEMETRY endpoints (owned path only) — pass `kind: \"telemetry\"` to create a high-volume event endpoint instead of a lead endpoint. Use this for clicks, page views and funnel steps; use the default `kind: \"form\"` for anything a human is waiting to receive. Four differences: (1) METERED ON A SEPARATE COUNTER — telemetry events do NOT consume submissions_per_month and form submissions do NOT consume the telemetry allowance, so a click stream can never starve lead delivery. Free 5,000 events/month, Pro 100,000. (2) ZERO DESTINATIONS, ENFORCED — supplying `recipient` or `destinations` alongside kind=telemetry returns 400, and add_destination against a telemetry endpoint also returns 400. Telemetry never fans out; read it back with get_submissions. (3) NO SPAM SCORING — the _gotcha honeypot is not evaluated and every row is stored is_spam=0 (honeypot fields are still stripped from stored data). (4) SHORT RETENTION, ACTIVELY SWEPT — Free 7 days, Pro 30 days; pull events into your own store if you need them longer. Over quota returns 402 with kind=\"telemetry\" and queued=false / will_replay_on_upgrade=false — NO auto-enqueue, because a telemetry endpoint has no destination to replay to. The kind is FIXED AT CREATION and cannot be changed by update_endpoint.\n\n" +
         "Use the `name`, `allowed_origins`, and `redirect_url` fields on the owned path to configure the endpoint inline (skipped on anonymous; auto-named there).\n\n" +
-        "Failure modes: 400 on missing name (owned path), 400 on both `recipient` and `destinations` supplied (owned path), 403 on free-tier user requesting slack/discord/webhook, 403 on plan form-count limit reached, 401 on invalid API key (owned path), 429 on per-IP rate-limit (anonymous path; 10 creations/hour).\n\n" +
+        "Failure modes: 400 on missing name (owned path), 400 on both `recipient` and `destinations` supplied (owned path), 400 on `kind: \"telemetry\"` combined with `recipient` or `destinations`, 400 on an unrecognized `kind` value, 403 on free-tier user requesting slack/discord/webhook, 403 on plan form-count limit reached, 401 on invalid API key (owned path), 429 on per-IP rate-limit (anonymous path; 10 creations/hour).\n\n" +
         "Idempotency: create_endpoint is NOT idempotent — repeated calls create distinct endpoints. Use list_endpoints to discover existing owned endpoints, or inspect_endpoint to probe by ID before creating.\n\n" +
         "Sibling tools: update_endpoint (Phase 21 — modify name/redirect_url/allowed_origins/is_active on an owned endpoint), add_destination/list_destinations/remove_destination (Phase 20 — manage destinations after creation).",
       inputSchema: {
@@ -55,6 +56,12 @@ export function registerAllTools(server: McpServer): void {
           .optional()
           .describe(
             "Display name for the endpoint (shown in dashboard + list_endpoints). OWNED path only — ignored on the anonymous path which auto-names. If omitted on the owned path, defaults to 'Owned endpoint for <recipient>' or 'Owned endpoint (multi-destination)' when destinations[] is used.",
+          ),
+        kind: z
+          .enum(["form", "telemetry"])
+          .optional()
+          .describe(
+            "Endpoint class. OWNED path only (telemetry endpoints are always owned). Default 'form' — an ordinary lead endpoint that fans out to destinations. Use 'telemetry' for high-volume product events (clicks, page views, funnel steps): metered on a separate counter that never touches submissions_per_month, never spam-scored, refuses destinations, and swept on a short retention window (Free 7 days / Pro 30 days). MUST NOT be combined with `recipient` or `destinations` — the backend returns 400. Fixed at creation; update_endpoint cannot change it.",
           ),
         destinations: z
           .array(
@@ -103,6 +110,7 @@ export function registerAllTools(server: McpServer): void {
     async ({
       recipient,
       name,
+      kind,
       destinations,
       allowed_origins,
       redirect_url,
@@ -110,15 +118,20 @@ export function registerAllTools(server: McpServer): void {
     }) => {
       // OWNED mode — GOPIGEON_API_KEY set: route to authenticated create.
       if (hasApiKey()) {
+        const isTelemetry = kind === "telemetry";
         // Auto-derive name when omitted (DX parity with anonymous auto-naming).
+        // Telemetry endpoints have no recipient to name themselves after.
         const derivedName =
           name ??
-          (recipient
-            ? `Owned endpoint for ${recipient}`
-            : "Owned endpoint (multi-destination)");
+          (isTelemetry
+            ? "Telemetry endpoint"
+            : recipient
+              ? `Owned endpoint for ${recipient}`
+              : "Owned endpoint (multi-destination)");
         try {
           const body: CreateOwnedFormBody = {
             name: derivedName,
+            ...(kind ? { kind } : {}),
             ...(recipient ? { recipient } : {}),
             ...(destinations
               ? { destinations: destinations as DestinationSpec[] }
@@ -133,10 +146,15 @@ export function registerAllTools(server: McpServer): void {
             content: [
               {
                 type: "text",
-                text:
-                  `Created owned endpoint ${formId} (${destCount} destination${destCount === 1 ? "" : "s"} wired).\n` +
-                  `Submit to: https://api.gopigeon.dev/f/${formId}\n` +
-                  `Free tier: 50 submissions/month. Over-quota → 402 + auto-enqueue + drain on Pro upgrade.`,
+                text: isTelemetry
+                  ? `Created telemetry endpoint ${formId}.\n` +
+                    `Send events to: https://api.gopigeon.dev/f/${formId}\n` +
+                    `Free tier: 5,000 events/month, 7-day retention. Metered separately — this endpoint can never consume your form-submission quota.\n` +
+                    `No destinations (enforced); no spam scoring. Read events back with get_submissions.\n` +
+                    `Send fire-and-forget with an Idempotency-Key header so browser retries do not inflate counts.`
+                  : `Created owned endpoint ${formId} (${destCount} destination${destCount === 1 ? "" : "s"} wired).\n` +
+                    `Submit to: https://api.gopigeon.dev/f/${formId}\n` +
+                    `Free tier: 50 submissions/month. Over-quota → 402 + auto-enqueue + drain on Pro upgrade.`,
               },
             ],
             structuredContent: result,
@@ -249,12 +267,15 @@ export function registerAllTools(server: McpServer): void {
     {
       title: "Get submissions for an endpoint",
       description:
-        "Lists submissions for an endpoint you own. Supports pagination. Requires GOPIGEON_API_KEY.",
+        "Lists submissions for an endpoint you own. Requires GOPIGEON_API_KEY. Works for both form endpoints and telemetry endpoints — telemetry is read back through this same tool.\n\n" +
+        "Two modes. PAGINATED (default): newest-first, page/per_page. INCREMENTAL: pass `since` (ISO-8601 UTC) to get only rows changed after that instant, oldest-first, plus a `next_since` watermark in the response — store it and pass it back on the next call. Prefer INCREMENTAL for any repeated sync: without it every pull re-walks the entire history, which gets slower forever and is what makes telemetry volume expensive to ingest.\n\n" +
+        "The cursor runs over `updated_at`, not `created_at`, so it catches edits to older rows as well as new submissions — a created_at filter would silently miss those.\n\n" +
+        "Each row carries `data` (raw JSON string, kept for backwards compatibility) AND `data_parsed` (the same payload already decoded — prefer it, do not re-parse `data`), plus `created_at`/`updated_at` in the database's native format and `created_at_iso`/`updated_at_iso` as ISO-8601 UTC. Parse the _iso fields.",
       inputSchema: {
         form_id: z
           .string()
           .describe("The endpoint's form_id (e.g. f_abc123def456xyz0)"),
-        page: z.number().int().positive().optional().describe("Page number (default 1)"),
+        page: z.number().int().positive().optional().describe("Page number (default 1). Ignored when `since` is supplied."),
         per_page: z
           .number()
           .int()
@@ -262,9 +283,18 @@ export function registerAllTools(server: McpServer): void {
           .max(100)
           .optional()
           .describe("Items per page (default 20, max 100)"),
+        since: z
+          .string()
+          .optional()
+          .describe(
+            "ISO-8601 UTC timestamp (e.g. 2026-08-02T18:43:00Z). Switches to incremental mode: returns only rows whose updated_at is newer, oldest-first, plus `next_since` for the following call. Must be UTC — a non-UTC offset returns 400. Pass back the `next_since` you were given rather than computing a timestamp yourself.",
+          ),
+      },
+      annotations: {
+        readOnlyHint: true,
       },
     },
-    async ({ form_id, page, per_page }) => {
+    async ({ form_id, page, per_page, since }) => {
       if (!hasApiKey()) {
         return {
           content: [{ type: "text", text: API_KEY_MISSING_MSG }],
@@ -272,14 +302,18 @@ export function registerAllTools(server: McpServer): void {
         };
       }
       try {
-        const result = await client.getSubmissions(form_id, page, per_page);
+        const result = await client.getSubmissions(form_id, page, per_page, since);
+        // Under `since` the page/total_pages framing is misleading — the caller
+        // is walking a watermark, not paging. Surface next_since instead so the
+        // agent knows what to pass back.
+        const summary = since
+          ? `${result.submissions.length} submission(s) changed since ${since}` +
+            (result.next_since
+              ? ` · pass since=${result.next_since} on the next call`
+              : "")
+          : `Page ${result.pagination.page}/${result.pagination.total_pages} · ${result.submissions.length} of ${result.pagination.total} submissions`;
         return {
-          content: [
-            {
-              type: "text",
-              text: `Page ${result.pagination.page}/${result.pagination.total_pages} · ${result.submissions.length} of ${result.pagination.total} submissions`,
-            },
-          ],
+          content: [{ type: "text", text: summary }],
           structuredContent: result,
         };
       } catch (err) {
@@ -327,7 +361,8 @@ export function registerAllTools(server: McpServer): void {
         "Multi-recipient email pattern (DEST-06): call add_destination N times with type='managed-email' and config={to:'<addr>'}, one per recipient — true CC/BCC mail headers are not modeled in v1.4. Each recipient receives the submission as a primary recipient. Configs containing `cc` or `bcc` keys are REJECTED with HTTP 400 + a _help line pointing back at this pattern (silent ignore would be a worse failure mode).\n\n" +
         "Per-destination plan-tier gate: free-tier endpoints allow only `email` and `managed-email`; `slack`, `discord`, and `webhook` require Pro (returns 403 + _help on free).\n\n" +
         "Secret handling: webhook `secret` (sent as `X-Webhook-Secret` HTTP header by the dispatcher — shared-secret bearer pattern, NOT HMAC signature verification) and slack/discord `webhook_url`, plus email-adapter `api_key`/`smtp_pass`/`smtp_user`, are encrypted at rest (HARDEN-04 AES-256-GCM) and REDACTED in the response (`\"<redacted>\"`). Nested `Authorization` headers inside webhook `headers` are also redacted. The dispatcher reads the cleartext to forward the bearer header — store your own copy at create-time if you need it later (after redaction the value is irrecoverable from the API).\n\n" +
-        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 400 on missing `type` or unknown type (`type` must be one of email/managed-email/slack/discord/webhook), 400 on `cc`/`bcc` keys in config, 403 on free-tier requesting slack/discord/webhook OR on per-form destinations cap reached.\n\n" +
+        "TELEMETRY endpoints refuse destinations. An endpoint created with `kind: \"telemetry\"` returns 400 here — that endpoint class exists precisely because it can never fan out, and the guard applies after creation as well as at creation. Read telemetry back with get_submissions instead.\n\n" +
+        "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 400 on missing `type` or unknown type (`type` must be one of email/managed-email/slack/discord/webhook), 400 on `cc`/`bcc` keys in config, 400 on a telemetry endpoint, 403 on free-tier requesting slack/discord/webhook OR on per-form destinations cap reached.\n\n" +
         "Idempotency: NOT idempotent — repeated calls create distinct destination rows. Use list_destinations to discover existing destinations before adding.",
       inputSchema: {
         endpoint_id: z

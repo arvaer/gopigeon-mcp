@@ -106,6 +106,11 @@ export interface CreateOwnedFormBody {
   destinations?: DestinationSpec[];
   allowed_origins?: string;
   redirect_url?: string;
+  /** Endpoint class. Omitted or "form" = an ordinary lead endpoint.
+   *  "telemetry" = high-volume event endpoint: metered on a SEPARATE counter,
+   *  never spam-scored, and refuses destinations (400 if `recipient` or
+   *  `destinations` is supplied alongside it). Fixed at creation. */
+  kind?: "form" | "telemetry";
 }
 
 /** Result shape for postOwnedForm — backend api-create-form returns
@@ -261,16 +266,29 @@ export interface ListFormsResult {
 export interface SubmissionRow {
   id: string;
   form_id: string;
+  /** Raw JSON string, kept verbatim for backwards compatibility.
+   *  Prefer `data_parsed` — it is the same payload already decoded. */
   data: string;
+  /** The submission payload, pre-parsed by the backend. */
+  data_parsed?: Record<string, unknown>;
   metadata: string;
   is_spam: number;
+  /** Database-native timestamp format. Parse `created_at_iso` instead. */
   created_at: string;
+  created_at_iso?: string;
+  /** Monotonic mutation watermark — moves whenever the row changes, not only
+   *  at insert. The `since` cursor runs over this. */
+  updated_at?: string;
+  updated_at_iso?: string;
   [key: string]: unknown;
 }
 
 export interface GetSubmissionsResult {
   submissions: SubmissionRow[];
   pagination: { page: number; per_page: number; total: number; total_pages: number };
+  /** Present only when `since` was supplied — the watermark to pass back on
+   *  the next incremental pull. */
+  next_since?: string;
   [key: string]: unknown;
 }
 
@@ -403,17 +421,21 @@ export const client = {
     return request<ListFormsResult>("/api/forms", { method: "GET", bearer: key });
   },
 
-  /** GET /api/forms/:id/submissions — requires API key */
+  /** GET /api/forms/:id/submissions — requires API key.
+   *  `since` (ISO-8601 UTC) switches the read to incremental mode: only rows
+   *  whose updated_at is newer, oldest-first, plus a next_since watermark. */
   async getSubmissions(
     formId: string,
     page?: number,
     perPage?: number,
+    since?: string,
   ): Promise<GetSubmissionsResult> {
     const key = apiKey();
     if (!key) throw new GopigeonError(0, null, "GOPIGEON_API_KEY not set");
     const qs = new URLSearchParams();
     if (page) qs.set("page", String(page));
     if (perPage) qs.set("per_page", String(perPage));
+    if (since) qs.set("since", since);
     const q = qs.toString();
     return request<GetSubmissionsResult>(
       `/api/forms/${encodeURIComponent(formId)}/submissions${q ? "?" + q : ""}`,
