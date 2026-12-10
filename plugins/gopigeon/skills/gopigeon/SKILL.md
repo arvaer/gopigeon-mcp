@@ -171,10 +171,13 @@ Forms surface:
 
 Queue surface (programmatic ingestion only):
 
-- `create_queue` — no auth. Returns `queue_api_key` once.
+- `create_queue` — no auth needed. Returns `queue_api_key` once. With
+  `GOPIGEON_API_KEY` set the queue is owned by the account, which
+  `subscribe_form_to_queue` requires.
 - `publish_to_queue` — append a message. Accepts `dry_run: true`. Needs
   `GOPIGEON_QUEUE_API_KEY`.
-- `pull_queue` — read messages past a cursor. Needs `GOPIGEON_QUEUE_API_KEY`.
+- `pull_queue` — read messages. Without a cursor it resumes after the last
+  ack. Needs `GOPIGEON_QUEUE_API_KEY`.
 - `ack_queue` — advance the cursor. Needs `GOPIGEON_QUEUE_API_KEY`.
 - `subscribe_form_to_queue` — mirror a form's submissions into a queue. Needs
   `GOPIGEON_API_KEY` (it mutates the form side).

@@ -22,9 +22,9 @@ Thirteen stdio tools across four surfaces.
 
 ### Queues (5 tools, post-v1.0 surface)
 
-- `create_queue` — no auth; returns `queue_api_key` ONCE
+- `create_queue` — no auth required; returns `queue_api_key` ONCE. With `GOPIGEON_API_KEY` set, the queue is owned by that account (needed for `subscribe_form_to_queue`)
 - `publish_to_queue` — requires `GOPIGEON_QUEUE_API_KEY` (supports `dry_run: true` for routing preview)
-- `pull_queue` — requires `GOPIGEON_QUEUE_API_KEY`
+- `pull_queue` — requires `GOPIGEON_QUEUE_API_KEY`. Omit `cursor` to resume after the last acked message; pass `0` to re-read from the start
 - `ack_queue` — requires `GOPIGEON_QUEUE_API_KEY`
 - `subscribe_form_to_queue` — requires `GOPIGEON_API_KEY` (forms-side, not queue-side)
 
@@ -57,6 +57,13 @@ On exceed, `publish_to_queue` returns HTTP 402 with `auto_enqueued: true` — th
 For owned (Bearer-claimed) queues, the counter is per-user across every queue they own. For anonymous (unclaimed) queues, a separate per-source-IP counter applies; the envelope still persists, but replay requires the queue to be claimed AND the owner to upgrade.
 
 Read the full Free vs Pro section at [/docs/queues#free-vs-pro](https://gopigeon.dev/docs/queues#free-vs-pro).
+
+## Queues: ownership and resuming (v0.6.0+)
+
+- **Owned queues.** When `GOPIGEON_API_KEY` is set, `create_queue` sends it and the queue is created owned by that account. `subscribe_form_to_queue` only accepts a queue the account owns, so an agent can now create a queue and mirror a form into it with these tools alone. Without the key, `create_queue` makes an anonymous queue as before.
+- **Pull resumes after the ack.** `pull_queue` without a `cursor` returns messages after the last seq the consumer acked. Earlier versions always sent `cursor=0`, so ack-then-pull returned the same messages again. Pass `cursor: 0` to re-read from the start.
+- **`remove_destination` is safe to retry.** A repeat call returns a non-error "already removed" result instead of an error.
+- The MCP handshake reports the package version. `zod` is on 4.x (clears GHSA-mrhx-c7xc-m3w5).
 
 ## Telemetry endpoints (v0.5.0+)
 
@@ -174,13 +181,13 @@ Prefer to wire the MCP server up by hand? The manual installs are below.
 
 ```bash
 # Anonymous mode — create_endpoint + create_queue only
-claude mcp add --transport stdio gopigeon -- npx -y @gopigeon/mcp@^0.4.0
+claude mcp add --transport stdio gopigeon -- npx -y @gopigeon/mcp@latest
 
 # With form API key for get_submissions + list_endpoints
-claude mcp add --transport stdio --env GOPIGEON_API_KEY=YOUR_KEY gopigeon -- npx -y @gopigeon/mcp@^0.4.0
+claude mcp add --transport stdio --env GOPIGEON_API_KEY=YOUR_KEY gopigeon -- npx -y @gopigeon/mcp@latest
 
 # With queue API key for publish/pull/ack
-claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -- npx -y @gopigeon/mcp@^0.4.0
+claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -- npx -y @gopigeon/mcp@latest
 ```
 
 ## Install (Cursor / generic JSON config)
@@ -191,7 +198,7 @@ claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -
     "gopigeon": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@gopigeon/mcp@^0.4.0"],
+      "args": ["-y", "@gopigeon/mcp@latest"],
       "env": {
         "GOPIGEON_API_KEY": "${GOPIGEON_API_KEY}",
         "GOPIGEON_QUEUE_API_KEY": "${GOPIGEON_QUEUE_API_KEY}"

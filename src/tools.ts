@@ -376,7 +376,7 @@ export function registerAllTools(server: McpServer): void {
             "Destination type. Free-tier endpoints accept only `email` and `managed-email`; slack/discord/webhook require Pro (returns 403 on free).",
           ),
         config: z
-          .record(z.unknown())
+          .record(z.string(), z.unknown())
           .describe(
             "Type-specific config object. Examples: managed-email → {to: 'user@example.com', subject?: '...'}; webhook → {url: 'https://...', secret?: 'sk_...' (sent as X-Webhook-Secret header by the dispatcher; bearer pattern, not HMAC), method?: 'POST', headers?: {...} (Authorization values are redacted in responses)}; slack → {webhook_url: 'https://hooks.slack.com/...'}; discord → {webhook_url: 'https://discord.com/api/webhooks/...'}; email → {api_key: 'resend_...' OR smtp_user/smtp_pass: '...', from: '...', to: '...'} (all secret-bearing fields are redacted in responses). CC/BCC keys are REJECTED — use the N-destinations pattern.",
           ),
@@ -491,7 +491,7 @@ export function registerAllTools(server: McpServer): void {
         "Requires GOPIGEON_API_KEY — OWNED mode only; cross-user calls return 404 (no enumeration).\n\n" +
         "Delivery semantics: removal takes effect at the NEXT submission — there is no in-flight cancellation (a submission already mid-dispatch when remove_destination is called will still deliver to the destination). For a reversible pause (without losing the destination's config), use the `update_destination` tool with `{is_active: false}` instead of removing — that retains the config and lets you re-enable later with `{is_active: true}`.\n\n" +
         "Failure modes: 401 on missing/invalid API key, 404 on cross-user endpoint_id, 404 on `destination not found` (the destination was already removed, or it never existed under that ID). The 404 path is the canonical \"already-gone\" signal — agents idempotently retrying the call see consistent 404 after the first successful removal.\n\n" +
-        "Idempotency: effect-idempotent (yes). The first call removes the destination and returns 200; subsequent calls return 404 (`destination not found`). The end-state — destination removed — is identical across retries, which is the semantic the `idempotentHint: true` annotation reflects.",
+        "Idempotency: yes. The first call removes the destination. A repeat call finds nothing to remove (the API answers 404 `destination not found`) and this tool reports that as a non-error 'already removed' result with `already_removed: true`, so a retry after a network blip is safe. A wrong destination_id gets the same answer — check list_destinations if unsure. Any other failure (unknown endpoint, auth) is still an error.",
       inputSchema: {
         endpoint_id: z
           .string()
@@ -532,6 +532,24 @@ export function registerAllTools(server: McpServer): void {
           structuredContent: result,
         };
       } catch (err) {
+        // Idempotent retry: the destination is already gone.
+        if (
+          err instanceof GopigeonError &&
+          err.status === 404 &&
+          /destination not found/i.test(err.message)
+        ) {
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  `Destination ${destination_id} is not on endpoint ${endpoint_id}: ` +
+                  `already removed, or the ID is wrong. Nothing changed.`,
+              },
+            ],
+            structuredContent: { ok: true, already_removed: true },
+          };
+        }
         const msg = err instanceof GopigeonError ? err.message : String(err);
         return {
           content: [{ type: "text", text: `Error: ${msg}` }],
@@ -576,7 +594,7 @@ export function registerAllTools(server: McpServer): void {
                 "New destination type. Omit to preserve. When changing type, also supply a matching `config`.",
               ),
             config: z
-              .record(z.unknown())
+              .record(z.string(), z.unknown())
               .optional()
               .describe(
                 "FULL replacement config object (not a deep-merge). Same shapes as add_destination (managed-email → {to}, webhook → {url, secret?, ...}, slack/discord → {webhook_url}, email → {api_key|smtp_*, from, to}). `cc`/`bcc` keys are rejected. Omit to preserve the existing config.",
@@ -772,7 +790,9 @@ export function registerAllTools(server: McpServer): void {
       description:
         "Create a new durable queue and capture {queue_id, queue_api_key}. " +
         "queue_api_key is shown ONCE — store it as GOPIGEON_QUEUE_API_KEY for " +
-        "subsequent publish/pull/ack calls. Anonymous; no auth required. " +
+        "subsequent publish/pull/ack calls. No auth required. When " +
+        "GOPIGEON_API_KEY is set the queue is created owned by that account, " +
+        "which subscribe_form_to_queue requires; without it the queue is anonymous. " +
         "Use this when you want a long-lived inbox addressable by URL " +
         "(webhooks, agent ingest, anything-not-a-form). " +
         "Quota: Free tier: 100 messages/month per user across all queues. " +
@@ -835,7 +855,11 @@ export function registerAllTools(server: McpServer): void {
             {
               type: "text",
               text:
-                `Queue created: ${result.queue_id}\n` +
+                `Queue created: ${result.queue_id}` +
+                (result.owned === true
+                  ? " (owned by your account; usable with subscribe_form_to_queue)"
+                  : " (anonymous; subscribe_form_to_queue needs a queue created with GOPIGEON_API_KEY set)") +
+                "\n" +
                 `Queue API key (capture NOW — shown ONCE): ${result.queue_api_key}\n` +
                 `Publish: ${result.publish_url}\n` +
                 `Pull: ${result.pull_url}\n` +
@@ -944,7 +968,8 @@ export function registerAllTools(server: McpServer): void {
       title: "Pull messages from a Gopigeon queue",
       description:
         "Read up to N messages with seq > cursor for a given consumer_id. " +
-        "Returns {messages, next_cursor, has_more, next_url}. Cursor is NOT " +
+        "Omit cursor to resume after the last seq this consumer acked; pass 0 to re-read from the start. " +
+        "Returns {messages, cursor, next_cursor, has_more, next_url}. Cursor is NOT " +
         "advanced on pull — call ack_queue after processing. Requires " +
         "GOPIGEON_QUEUE_API_KEY.",
       inputSchema: {
@@ -960,7 +985,7 @@ export function registerAllTools(server: McpServer): void {
           .number()
           .optional()
           .describe(
-            "Highest seq already acked. Default 0 (start from beginning).",
+            "Return messages with seq greater than this. Omit to resume after the last acked seq (the usual case); 0 re-reads from the start.",
           ),
         limit: z
           .number()
@@ -979,14 +1004,14 @@ export function registerAllTools(server: McpServer): void {
         const result = await client.pullQueue(
           queue_id,
           consumer_id,
-          cursor ?? 0,
+          cursor,
           limit ?? 10,
         );
         return {
           content: [
             {
               type: "text",
-              text: `Pulled ${result.messages.length} messages. next_cursor=${result.next_cursor} has_more=${result.has_more}`,
+              text: `Pulled ${result.messages.length} messages. next_cursor=${result.next_cursor} has_more=${result.has_more === true}`,
             },
           ],
           structuredContent: result,
@@ -1009,7 +1034,8 @@ export function registerAllTools(server: McpServer): void {
       description:
         "Mark messages up to and including cursor M as processed. UPSERT MAX " +
         "semantics — re-acking with a lower cursor is a no-op. Returns the " +
-        "stored cursor. Requires GOPIGEON_QUEUE_API_KEY.",
+        "stored cursor. A later pull_queue without a cursor starts after it. " +
+        "Requires GOPIGEON_QUEUE_API_KEY.",
       inputSchema: {
         queue_id: z.string().describe("Queue ID (q_<hex>)."),
         consumer_id: z
@@ -1033,7 +1059,7 @@ export function registerAllTools(server: McpServer): void {
           content: [
             {
               type: "text",
-              text: `Cursor advanced to ${result.cursor} (tags_acked=${result.tags_acked ?? 0})`,
+              text: `Cursor is now ${result.cursor}. pull_queue without a cursor returns messages after it.`,
             },
           ],
           structuredContent: result,

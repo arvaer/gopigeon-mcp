@@ -297,6 +297,8 @@ export interface GetSubmissionsResult {
 export interface CreateQueueResult {
   queue_id: string;
   queue_api_key: string;
+  /** true when the queue was created with an account key and has an owner. */
+  owned?: boolean;
   consumers: string[];
   allowed_origins: string;
   publish_url: string;
@@ -332,6 +334,8 @@ export interface QueueEnvelope {
 
 export interface PullQueueResult {
   messages: QueueEnvelope[];
+  /** The cursor this pull started after (the stored ack when none was sent). */
+  cursor?: number;
   next_cursor: number;
   has_more: boolean;
   next_url: string;
@@ -606,7 +610,11 @@ export const client = {
 
   // -------- Phase 1 plan 01e — queue surface (5 new methods) ----------------
 
-  /** POST /q/create — anonymous; returns queue_id + queue_api_key (shown ONCE). */
+  /** POST /q/create — returns queue_id + queue_api_key (shown ONCE).
+   *  When GOPIGEON_API_KEY is set it is sent as the Bearer token, and the
+   *  backend creates the queue owned by that account (result.owned = true).
+   *  subscribe_form_to_queue only accepts an owned queue. Without the key the
+   *  queue is anonymous, as before. */
   async createQueue(
     consumers: string[],
     options?: CreateQueueOptions,
@@ -614,6 +622,7 @@ export const client = {
     return request<CreateQueueResult>("/q/create", {
       method: "POST",
       contentType: "application/json",
+      bearer: apiKey() || undefined,
       body: JSON.stringify({ consumers, ...(options ?? {}) }),
     });
   },
@@ -642,20 +651,22 @@ export const client = {
     });
   },
 
-  /** GET /q/{id}/pull — requires GOPIGEON_QUEUE_API_KEY. */
+  /** GET /q/{id}/pull — requires GOPIGEON_QUEUE_API_KEY.
+   *  cursor undefined → the parameter is omitted and the backend resumes
+   *  after the last seq this consumer acked. Pass 0 to re-read from the start. */
   async pullQueue(
     queueId: string,
     consumerId: string,
-    cursor: number = 0,
+    cursor?: number,
     limit: number = 10,
   ): Promise<PullQueueResult> {
     const key = queueApiKey();
     if (!key) throw new GopigeonError(0, null, "GOPIGEON_QUEUE_API_KEY not set");
     const qs = new URLSearchParams({
-      cursor: String(cursor),
       consumer_id: consumerId,
       limit: String(limit),
     });
+    if (cursor !== undefined) qs.set("cursor", String(cursor));
     return request<PullQueueResult>(
       `/q/${encodeURIComponent(queueId)}/pull?${qs.toString()}`,
       { method: "GET", bearer: key },

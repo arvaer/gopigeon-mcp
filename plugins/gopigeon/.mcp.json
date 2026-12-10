@@ -2,7 +2,7 @@
   "mcpServers": {
     "gopigeon": {
       "command": "npx",
-      "args": ["-y", "@gopigeon/mcp@^0.3.0"],
+      "args": ["-y", "@gopigeon/mcp@latest"],
       "env": {
         "GOPIGEON_API_KEY": "${GOPIGEON_API_KEY}",
         "GOPIGEON_QUEUE_API_KEY": "${GOPIGEON_QUEUE_API_KEY}"
