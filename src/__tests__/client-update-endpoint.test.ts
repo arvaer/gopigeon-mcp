@@ -177,6 +177,6 @@ describe("client.updateEndpoint — Phase 21 UPD-01", () => {
     expect(result.ok).toBe(true);
     expect(result.form.id).toBe(FORM_ID);
     expect(result.form.name).toBe("X");
-    expect(result.form.is_active).toBe(0); // SQLite stores boolean as INTEGER 0/1
+    expect(result.form.is_active).toBe(0); // the API returns is_active as the integer 0 or 1
   });
 });

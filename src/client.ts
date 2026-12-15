@@ -560,9 +560,8 @@ export const client = {
    *  allowed_origins / is_active.
    *
    *  Idempotency (UPD-01 contract): re-applying the same patch produces no
-   *  observable DB diff. SQLite UPDATE with identical column values is a
-   *  no-op at the page-cache level; the wrapped FormRow returned on the
-   *  second call is byte-identical to the first. Plan 21-05's bash test
+   *  observable diff: the wrapped FormRow returned on the second call is
+   *  identical to the first. The backend's update-endpoint-idempotency test
    *  asserts this end-to-end.
    *
    *  Empty-patch handling: throws GopigeonError(0, ..., "updateEndpoint
