@@ -667,9 +667,8 @@ export function registerAllTools(server: McpServer): void {
   // endpoint; omitted fields are preserved verbatim.
   //
   // Idempotency contract (UPD-01): re-applying the same patch produces no
-  // observable DB diff. SQLite UPDATE with identical column values is a
-  // no-op at the page-cache level; the FormRow returned on the second call
-  // is byte-identical to the first. Plan 21-05's backend bash test asserts
+  // observable diff: the FormRow returned on the second call is identical
+  // to the first. The backend's update-endpoint-idempotency test asserts
   // this end-to-end.
   //
   // Why is_active is the load-bearing field: prior to Plan 21-01, the
@@ -722,8 +721,8 @@ export function registerAllTools(server: McpServer): void {
       },
       annotations: {
         // update_endpoint is effect-idempotent — re-applying the same patch
-        // produces no observable DB diff (SQLite UPDATE is a no-op for
-        // identical column values). UPD-01 contract; verified by Plan 21-05.
+        // leaves the endpoint as it is. UPD-01 contract; verified by the
+        // backend's update-endpoint-idempotency test.
         idempotentHint: true,
         // No readOnlyHint — update_endpoint mutates state on the first call.
       },
