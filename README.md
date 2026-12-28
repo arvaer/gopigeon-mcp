@@ -78,7 +78,7 @@ Version 0.7.0 adds seven tools that send email and read back what was sent.
 
 **A third credential.** Outbound routes take a grant key (`gk_` + 64 hex) and nothing else an agent holds. `GOPIGEON_API_KEY` is refused by every one of them with 401, so the server never tries it; and the grant key is never sent to a forms or queue route. A signed-in person issues a grant in the gopigeon dashboard under **Outbound, Grants**. The key is shown once. Set it as `GOPIGEON_GRANT_KEY`. Without it each outbound tool answers with these instructions and makes no request.
 
-**What a grant decides.** Which sender domains the agent may send from, its scopes (`messages:send`, `messages:read`), its daily limits, and its send mode:
+**What a grant decides.** Which sender domains the agent may send from, its scopes, its daily limits, when it expires (90 days by default), and its send mode. The scopes are `messages:send` and `messages:read`, which a grant carries unless the person chose otherwise, and `messages:approve`, which no tool here uses. `list_templates` and `get_template` need `messages:send`, not `messages:read`; `upsert_contact` needs both. The send modes:
 
 - `approval` (the default) — every message the agent writes is stored as `pending_approval` and goes out only when a person approves it in the dashboard.
 - `template_direct` — a transactional template is sent at once; anything else waits for approval.
@@ -101,7 +101,19 @@ Version 0.7.0 adds seven tools that send email and read back what was sent.
 
 A 422 with no `reason` means the `idempotency_key` was already used with different arguments.
 
-A spam complaint is not a status: the message usually stays `delivered`. It appears as a `complained` event in `get_message`.
+**Statuses.** A message is `pending_approval`, `queued`, `sending`, `sent` (the mail provider accepted it), `delivered` (the recipient's mail server accepted it), `failed`, `blocked` or `canceled`. The last three carry a `reason`:
+
+| Status | `reason` values |
+| --- | --- |
+| `failed` | `bounced`, `bounced_temporary`, `provider_rejected`, `provider_error`, `provider_unavailable`, `send_unconfirmed`, `sender_unverified`, `content_unreadable` |
+| `blocked` | `paused`, `cap_reached`, `invalid_recipient` |
+| `canceled` | `rejected` (a person rejected it), `grant_revoked`, `paused` (sending was paused before it went out) |
+
+`send_unconfirmed` means the provider did not confirm the send in time; the email may have gone out, so do not resend it without asking. A permanent bounce (`bounced`) suppresses the address, and later messages to it are `blocked` with `invalid_recipient`.
+
+A spam complaint is not a status: the message usually stays `delivered`. It appears as a `complained` event in `get_message`, and it suppresses the address too.
+
+**Before any of this works, a person verifies a sender.** In the dashboard under **Outbound, Senders** they add a domain, and gopigeon shows three DKIM CNAME records to publish in its DNS. The sender is `pending` until they resolve. An agent can help with the records if the DNS is on Cloudflare and it has the [Cloudflare MCP server](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/) or plugin: the dashboard shows a block titled "Hand this to your coding agent" on a pending sender, with that sender's exact records. Each record must be DNS only (proxy off), or it does not resolve to the DKIM value. The agent cannot ask gopigeon to check again, because that route needs the person's dashboard session; when the records resolve, the person presses **Check again** on the Senders page. With any other DNS provider the person adds the records by hand from the table the dashboard shows. The full guide is at [/docs/outbound](https://gopigeon.dev/docs/outbound).
 
 **What these tools do not do.** No tool issues or revokes grants, verifies senders, writes or edits templates, or approves or rejects messages. Those are a signed-in person's decisions and stay in the dashboard.
 
@@ -219,8 +231,9 @@ teaches agents how to use it — is the plugin:
 ```
 
 That wires up the MCP server and installs the skill in one step. Set
-`GOPIGEON_API_KEY` / `GOPIGEON_QUEUE_API_KEY` in your environment first if you
-need the authenticated tools (see [Environment](#environment)).
+`GOPIGEON_API_KEY` / `GOPIGEON_QUEUE_API_KEY` / `GOPIGEON_GRANT_KEY` in your
+environment first if you need the authenticated tools (see
+[Environment](#environment)).
 
 Prefer to wire the MCP server up by hand? The manual installs are below.
 

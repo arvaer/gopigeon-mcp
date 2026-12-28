@@ -2,17 +2,18 @@
 name: gopigeon
 description: >-
   Route AI agents through the gopigeon MCP server to set up form endpoints and
-  durable message queues. Use this skill whenever a user wants to add a contact,
-  feedback, signup, or lead-capture form to a site; needs a "form backend" or
-  "form endpoint" without running a server; wants form submissions emailed or
-  forwarded to Slack, Discord, or a webhook; is building a webhook receiver or an
-  ingest queue for an agent workstream; or mentions gopigeon by name. It points
-  the agent straight at the tool it actually needs (create_endpoint) instead of
-  getting lost in the nine-tool surface, and teaches the claim-flow gotcha — the
-  first real submission is irreversible — along with the dry_run and
-  inspect_endpoint tools that verify an integration without burning it. Don't use
-  it for building form UI/markup, general transactional email, or as a database
-  to query.
+  durable message queues, and to send email from a domain the user has verified.
+  Use this skill whenever a user wants to add a contact, feedback, signup, or
+  lead-capture form to a site; needs a "form backend" or "form endpoint" without
+  running a server; wants form submissions emailed or forwarded to Slack,
+  Discord, or a webhook; is building a webhook receiver or an ingest queue for
+  an agent workstream; wants an agent to send one email to one person (a booking
+  confirmation, a reply to a lead) with a gopigeon grant key; or mentions
+  gopigeon by name. It points the agent straight at the tool it actually needs
+  (create_endpoint for a form, send_message for an email) instead of getting
+  lost in the twenty-one-tool surface, and teaches the two things that cannot be
+  undone: the first real form submission, and a sent email. Don't use it for
+  building form UI/markup, bulk or campaign email, or as a database to query.
 metadata:
   version: "0.2.0"
 ---
@@ -23,17 +24,21 @@ gopigeon turns a single HTTP POST into a form backend. `create_endpoint` returns
 a live URL that accepts form submissions and fans them out to email, Slack,
 Discord, or webhooks — no signup, no server, no API key to start.
 
-This skill exists because the MCP exposes **nine tools across two surfaces**
-(forms and queues), and for the overwhelmingly common case — "add a contact
-form" — an agent needs one tool plus, optionally, one verification probe. The
-tool descriptions are a menu; this skill is the recipe. Use it to route straight
-to the right tool and to verify an integration without tripping the claim-flow
-gotcha.
+gopigeon also sends email: `send_message` sends one email to one person, from a
+domain the user has verified, with a grant key a person issued (outbound tools
+are in the MCP server from 0.7.0).
 
-## The one decision: forms or queues
+This skill exists because the MCP exposes **twenty-one tools across three
+surfaces** (forms, queues and outbound email), and for the overwhelmingly common
+case — "add a contact form" — an agent needs one tool plus, optionally, one
+verification probe. The tool descriptions are a menu; this skill is the recipe.
+Use it to route straight to the right tool and to verify an integration without
+tripping the claim-flow gotcha.
+
+## The one decision: forms, queues or outbound email
 
 Before touching a tool, decide which surface the task wants. This is the most
-important call, because it determines whether most of the nine tools are
+important call, because it determines whether most of the twenty-one tools are
 irrelevant noise.
 
 **Forms** — a human (or a browser form) submits, and a person receives it.
@@ -46,9 +51,18 @@ durably, one at a time with cursors and acks. Agent job ingestion, a webhook
 event stream an agent works through, programmatic pipelines. Uses `create_queue`
 / `publish_to_queue` / `pull_queue` / `ack_queue`.
 
-If the task is a form, ignore the five queue tools entirely — they are
-progressive disclosure for later, not part of the basic path. When in doubt, it
-is a form: queues are the exception, reached for deliberately.
+**Outbound email** — the *agent* writes to a person: a booking confirmation, a
+follow-up to a lead, a reply to someone who filled in a form. Uses
+`send_message`, and it works only after a person has verified a sending domain
+and issued a grant key. See "Outbound email" below.
+
+If the task is a form, ignore the five queue tools and the seven outbound tools
+entirely — they are progressive disclosure for later, not part of the basic
+path. When in doubt, it is a form: queues and outbound email are the exceptions,
+reached for deliberately.
+
+The email a form sends to its recipient when someone submits it is not outbound
+email. That is a destination on the form and needs no grant key.
 
 ## Forms: the workflow
 
@@ -143,21 +157,122 @@ This skill deliberately does not detail the queue protocol — see the MCP
 `README.md` for the full publish/pull/ack worked example. The point here is only:
 do not reach for queues on a plain form task.
 
+## Outbound email — when the agent itself writes to a person
+
+`send_message` sends one email to one recipient from a domain the user has
+verified. It is for single, expected messages: a confirmation, a reminder, a
+reply. It is not a bulk or campaign tool (no lists, no broadcasts, no
+scheduling), it has no attachments, and email is the only channel.
+
+Terms, used the same way in the tools and the docs:
+
+- **Sender** — a domain the user has verified for sending.
+- **Grant** — one agent's permission to send: which senders, which scopes, a
+  send mode, daily caps and an expiry. A person can revoke it at any time.
+- **Grant key** — the secret for a grant (`gk_...`), shown once. It goes in
+  `GOPIGEON_GRANT_KEY`. `GOPIGEON_API_KEY` does not work for the outbound tools.
+- **Approval** — a person's decision to let a waiting message go out.
+- **Dry run** — `dry_run: true` on `send_message`: every check runs and the
+  email is rendered, but nothing is stored and nothing is sent.
+
+### What a person has to do first
+
+No tool can do these, by design; they are the person's control over what the
+agent may send. If `GOPIGEON_GRANT_KEY` is not set, say so and point the user at
+https://gopigeon.dev/dashboard/outbound:
+
+1. Add a sender (a domain) and publish the three DKIM CNAME records it shows.
+2. Issue a grant for this agent and put its key in the MCP config as
+   `GOPIGEON_GRANT_KEY`.
+3. Write any templates the agent should use.
+
+Approving or rejecting a waiting message, revoking a grant, pausing sending and
+lifting a suppression are also done by the person, in the dashboard.
+
+### Helping with the DNS records
+
+You can help with step 1 if the domain's DNS is on Cloudflare and you have the
+Cloudflare MCP server or plugin. The dashboard shows a block titled "Hand this
+to your coding agent" on a pending sender, with that sender's exact records; ask
+the user to paste it. Then:
+
+- Create each CNAME exactly as written. Names are full names, not relative to
+  the zone.
+- Set each record to **DNS only (proxy off)**. A proxied record does not resolve
+  to the DKIM value and the sender never verifies.
+- If a record with the same name already exists, tell the user instead of
+  replacing it. Do not change any other record.
+- Confirm each one resolves (`dig +short CNAME <name>`).
+- Then tell the user to press **Check again** on the Senders page. You cannot do
+  that step: the check route needs their dashboard session, and a grant key is
+  refused. gopigeon also checks again by itself about every five minutes.
+
+Without the Cloudflare tools, or with DNS at another provider, the user adds the
+records by hand from the table the dashboard shows.
+
+### The workflow
+
+1. **`list_templates`** to see what exists and which variables each template
+   needs. Prefer a template over free text.
+2. **`send_message` with `dry_run: true`.** Read the decision: `would_send`,
+   `would_wait_for_approval` or `blocked` (with a reason), and the rendered
+   From, To and subject.
+3. **`send_message` for real, with an `idempotency_key`** — a value of your own
+   that is unique to this one intended email. If the call times out, repeat it
+   with the same key and the same arguments; nothing is sent twice. Without a
+   key, a retry sends a second email.
+4. **`get_message`** to follow it.
+
+**A sent email cannot be recalled.** Send only what the user asked for, to the
+person they named.
+
+### Reading the result
+
+- `queued` — it will be sent. `sent` means the mail provider accepted it;
+  `delivered` means the recipient's mail server did.
+- `pending_approval` — stored, waiting for a person to approve it in the
+  dashboard. This is the normal result under the default send mode
+  (`approval`), and for free text or a marketing template under
+  `template_direct`. It is not a failure: tell the user it is waiting, and do
+  not send it again.
+- `blocked` — stored but not sent. Reason `paused` (the person paused sending),
+  `cap_reached` (a daily cap; wait or ask the person to raise it, do not retry
+  in a loop) or `invalid_recipient` (the address bounced or complained before
+  and is suppressed).
+- `failed` — not delivered; `reason` says why (`bounced`, `provider_error`,
+  `send_unconfirmed` and others). Do not resend a `send_unconfirmed` message
+  without asking: it may have gone out.
+- `canceled` — a person rejected it (`rejected`), the grant was revoked
+  (`grant_revoked`) or sending was paused before it went out (`paused`).
+- A refusal with reason `not_granted` means the key is unknown, revoked or
+  expired, lacks the scope, or does not list that sender. Only the person can
+  fix that. `sender_unverified` means the domain is not verified yet.
+- `missing_variable` names the template variables you left out.
+
+Use `upsert_contact` to record a person's name, your own reference for them, or
+their consent; `get_thread` to see what has already been sent to a contact
+before writing again. gopigeon records consent but does not check it before a
+send, so whether to write to someone is still the user's decision.
+
 ## When this applies
 
 **Use this skill when** the user wants to: add a contact, feedback, signup, or
 lead-capture form to a site; needs a "form endpoint" or "form backend" without
 running a server; wants form submissions sent to email, Slack, Discord, or a
 webhook; is wiring a webhook receiver or an ingest queue for an agent
-workstream; or names gopigeon directly.
+workstream; wants the agent to send a single email to a person from the user's
+own verified domain; or names gopigeon directly.
 
 **Skip it when** the user wants: a form *UI* component or markup library — this
-skill is about the backend, not styling or HTML scaffolding; general
-transactional email sending — gopigeon relays form submissions, it is not an
-email API; or a database — gopigeon stores and forwards submissions, it is not a
-datastore you query.
+skill is about the backend, not styling or HTML scaffolding; bulk, newsletter or
+campaign email, attachments, or receiving and parsing replies — gopigeon sends
+one email to one recipient per call and nothing more; email from a domain the
+user has not verified in gopigeon; or a database — gopigeon stores and forwards
+submissions, it is not a datastore you query.
 
 ## Tool reference
+
+Twenty-one tools: nine for forms, five for queues, seven for outbound email.
 
 Forms surface:
 
@@ -168,6 +283,10 @@ Forms surface:
 - `get_submissions` — read submissions for an endpoint you own. Needs
   `GOPIGEON_API_KEY`.
 - `list_endpoints` — list endpoints you own. Needs `GOPIGEON_API_KEY`.
+- `update_endpoint` — change an endpoint you own. Needs `GOPIGEON_API_KEY`.
+- `add_destination`, `list_destinations`, `update_destination`,
+  `remove_destination` — manage where an endpoint you own forwards its
+  submissions. Need `GOPIGEON_API_KEY`.
 
 Queue surface (programmatic ingestion only):
 
@@ -181,3 +300,23 @@ Queue surface (programmatic ingestion only):
 - `ack_queue` — advance the cursor. Needs `GOPIGEON_QUEUE_API_KEY`.
 - `subscribe_form_to_queue` — mirror a form's submissions into a queue. Needs
   `GOPIGEON_API_KEY` (it mutates the form side).
+
+Outbound email surface (all need `GOPIGEON_GRANT_KEY`; from MCP server 0.7.0):
+
+- `send_message` — send one email, or check one with `dry_run: true`. Takes
+  `to` or `contact_id`, then `template` with `variables`, or `subject` with
+  `text` and/or `html`. Pass an `idempotency_key` on every real send.
+- `get_message` — one message: status, reason, content and event history. Use
+  it after `send_message`.
+- `list_messages` — messages newest first, filtered by `status`. Use it to find
+  what is waiting for approval or what failed.
+- `get_thread` — the messages sent to one contact. Use it before writing to
+  someone again.
+- `upsert_contact` — find a contact by `email` or `external_ref`, then create or
+  update it. Use it to record a name or consent.
+- `list_templates` — the templates and the variables each needs. Use it before
+  the first send.
+- `get_template` — one template by name or id.
+
+There is deliberately no tool to issue or revoke a grant, verify a sender, write
+a template, or approve or reject a message.
