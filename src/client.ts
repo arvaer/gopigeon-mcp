@@ -10,6 +10,12 @@
  *     gates the new queue methods (publishToQueue/pullQueue/ackQueue).
  *   - 5 new methods covering the /q/* surface from plan 01c plus the
  *     subscribe-form-to-queue PUT path from plan 01c Task 4.
+ *
+ * 0.7.0 (OUT-30) additions:
+ *   - GOPIGEON_GRANT_KEY, a third credential, for the outbound routes
+ *     (/api/messages, /api/contacts, /api/templates) and only for them.
+ *   - The names that depend on backend ticket OUT-25 are in one marked block
+ *     below ("OUT-25 DEPENDENT NAMES").
  */
 
 export class GopigeonError extends Error {
@@ -41,6 +47,14 @@ function queueApiKey(): string | undefined {
   return nonEmpty(process.env.GOPIGEON_QUEUE_API_KEY);
 }
 
+/** The outbound credential: a grant key (gk_ + 64 hex) that a signed-in person
+ *  issues in the dashboard. Read from GOPIGEON_GRANT_KEY and nowhere else:
+ *  there is no fallback to GOPIGEON_API_KEY, which every outbound route
+ *  refuses with 401. */
+function grantKey(): string | undefined {
+  return nonEmpty(process.env.GOPIGEON_GRANT_KEY);
+}
+
 interface RequestOpts {
   method?: string;
   body?: string;
@@ -49,7 +63,26 @@ interface RequestOpts {
   headers?: Record<string, string>;
 }
 
-async function request<T>(path: string, opts: RequestOpts = {}): Promise<T> {
+interface RawAnswer {
+  status: number;
+  ok: boolean;
+  statusText: string;
+  data: unknown;
+}
+
+async function rawRequest(path: string, opts: RequestOpts = {}): Promise<RawAnswer> {
+  // The grant key goes to outbound routes only. This is the one place every
+  // call passes through, so the rule is enforced here as well as in
+  // outboundRequest: a grant key handed to any other route is not sent.
+  const gk = grantKey();
+  if (gk && opts.bearer === gk && !isOutboundPath(path)) {
+    throw new GopigeonError(
+      0,
+      null,
+      "refusing to send the grant key to a route that is not an outbound one",
+    );
+  }
+
   const headers: Record<string, string> = {};
   if (opts.contentType) headers["Content-Type"] = opts.contentType;
   if (opts.bearer) headers["Authorization"] = `Bearer ${opts.bearer}`;
@@ -68,14 +101,141 @@ async function request<T>(path: string, opts: RequestOpts = {}): Promise<T> {
   } catch {
     data = { raw: text };
   }
-
-  if (!res.ok) {
-    const errObj = data as { error?: string };
-    const msg = errObj?.error ?? `${res.status} ${res.statusText}`;
-    throw new GopigeonError(res.status, data, msg);
-  }
-  return data as T;
+  return { status: res.status, ok: res.ok, statusText: res.statusText, data };
 }
+
+async function request<T>(path: string, opts: RequestOpts = {}): Promise<T> {
+  const res = await rawRequest(path, opts);
+  if (!res.ok) {
+    const errObj = res.data as { error?: string };
+    const msg = errObj?.error ?? `${res.status} ${res.statusText}`;
+    throw new GopigeonError(res.status, res.data, msg);
+  }
+  return res.data as T;
+}
+
+// -------- Outbound (0.7.0): grant-key transport ------------------------------
+//
+// Outbound routes take a grant key (gk_...) and nothing else an agent holds.
+// The account key (GOPIGEON_API_KEY) is refused by every one of them with 401,
+// so there is no fallback to it here, on purpose. The grant key in turn is
+// never sent anywhere but these routes.
+
+const OUTBOUND_ROUTE_PREFIXES = ["/api/messages", "/api/contacts", "/api/templates"];
+
+function isOutboundPath(path: string): boolean {
+  const bare = path.split("?")[0];
+  return OUTBOUND_ROUTE_PREFIXES.some(
+    (prefix) => bare === prefix || bare.startsWith(prefix + "/"),
+  );
+}
+
+/** What an outbound call answers: the HTTP status and the API's JSON body,
+ *  untouched. A non-2xx answer is thrown as GopigeonError, which carries the
+ *  same two things (err.status, err.body). */
+export interface OutboundAnswer<T> {
+  status: number;
+  body: T;
+}
+
+async function outboundRequest<T>(
+  path: string,
+  opts: Omit<RequestOpts, "bearer"> = {},
+): Promise<OutboundAnswer<T>> {
+  const key = grantKey();
+  if (!key) throw new GopigeonError(0, null, "GOPIGEON_GRANT_KEY not set");
+  if (!isOutboundPath(path)) {
+    throw new GopigeonError(
+      0,
+      null,
+      "refusing to send the grant key to a route that is not an outbound one",
+    );
+  }
+  const res = await rawRequest(path, { ...opts, bearer: key });
+  if (!res.ok) {
+    const errObj = res.data as { error?: unknown } | null;
+    const msg =
+      typeof errObj?.error === "string"
+        ? errObj.error
+        : `${res.status} ${res.statusText}`;
+    throw new GopigeonError(res.status, res.data, msg);
+  }
+  return { status: res.status, body: res.data as T };
+}
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// OUT-25 DEPENDENT NAMES. Everything the MCP server assumes about backend
+// ticket OUT-25 (exact contact lookup, the contact_id on a duplicate 409, and
+// list paging) is named here and nowhere else. If OUT-25 ships with different
+// names, correct them in this block.
+//
+//   GET /api/contacts?email=<address>        -> {contacts:[...]} exact match
+//   GET /api/contacts?external_ref=<ref>     -> {contacts:[...]} exact match
+//   POST /api/contacts 409                   -> body carries contact_id (today
+//                                               only the duplicate-email one does)
+//   GET /api/messages?before=<cursor>        -> body gains has_more, next_before
+//
+// Checked against the OUT-25 backend on 2026-12-27: every name below matched.
+// An exact lookup answers one contact or none; next_before is a message id,
+// or null on the last page.
+//
+// A backend without OUT-25 (production, until it ships) ignores the lookup
+// parameters and answers with its newest contacts, so findContact never
+// trusts the answer: it keeps only a contact that really has the address or
+// the external_ref asked for. An unfiltered list is not a match.
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+export const OUT25 = {
+  contactLookupParam: { email: "email", external_ref: "external_ref" },
+  conflictContactIdField: "contact_id",
+  listBeforeParam: "before",
+  listHasMoreField: "has_more",
+  listNextBeforeField: "next_before",
+} as const;
+
+function contactLookupPath(by: "email" | "external_ref", value: string): string {
+  const qs = new URLSearchParams();
+  qs.set(OUT25.contactLookupParam[by], value);
+  return `/api/contacts?${qs.toString()}`;
+}
+
+function contactMatches(
+  contact: ContactRow,
+  by: "email" | "external_ref",
+  value: string,
+): boolean {
+  if (by === "external_ref") return contact.external_ref === value;
+  const want = value.trim().toLowerCase();
+  return (
+    Array.isArray(contact.addresses) &&
+    contact.addresses.some(
+      (a) =>
+        a?.channel === "email" &&
+        typeof a.address === "string" &&
+        a.address.toLowerCase() === want,
+    )
+  );
+}
+
+/** The contact id a 409 from POST /api/contacts names, or undefined. */
+export function conflictContactId(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const v = (body as Record<string, unknown>)[OUT25.conflictContactIdField];
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
+/** {has_more, next_before} as the API sent them, or {} when it sent neither. */
+export function listPaging(body: unknown): { has_more?: boolean; next_before?: string } {
+  if (!body || typeof body !== "object") return {};
+  const b = body as Record<string, unknown>;
+  const out: { has_more?: boolean; next_before?: string } = {};
+  if (typeof b[OUT25.listHasMoreField] === "boolean") {
+    out.has_more = b[OUT25.listHasMoreField] as boolean;
+  }
+  const next = b[OUT25.listNextBeforeField];
+  if (typeof next === "string" && next.length > 0) out.next_before = next;
+  return out;
+}
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<< end of OUT-25 dependent names <<<<<<<<<<<<<<<<<
 
 export interface CreateEndpointResult {
   endpoint_url: string;
@@ -382,6 +542,144 @@ export interface PostNewOptions {
 
 export interface PublishToQueueOptions {
   dryRun?: boolean;
+}
+
+// -------- Outbound (0.7.0) — shapes, as backend/src/outbound.lisp answers ------
+//
+// JSON notes for these shapes. The backend writes an empty list and an empty
+// object the same way, as []: a message's metadata that was stored as {} reads
+// back as []. A field that can be absent is null, and booleans are true/false.
+// Read `reason` as a string only when it is one.
+
+export interface SendMessageBody {
+  to?: string;
+  contact_id?: string;
+  template?: string;
+  variables?: Record<string, string | number>;
+  subject?: string;
+  text?: string;
+  html?: string;
+  sender_id?: string;
+  from?: string;
+  reply_to?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface SendMessageOptions {
+  dryRun?: boolean;
+  idempotencyKey?: string;
+}
+
+export interface MessageRow {
+  id: string;
+  /** pending_approval, queued, sending, sent, delivered, failed, blocked, canceled */
+  status: string;
+  reason: string | null;
+  channel?: string;
+  sender_id?: string;
+  contact_id?: string | null;
+  from?: string;
+  to?: string;
+  reply_to?: string | null;
+  template_id?: string | null;
+  actor?: string;
+  metadata?: unknown;
+  created_at?: string;
+  updated_at?: string;
+  /** true on a 200 answer to a repeated Idempotency-Key. */
+  replayed?: boolean;
+  /** GET /api/messages/:id only. */
+  subject?: string | null;
+  text?: string | null;
+  html?: string | null;
+  events?: Array<{ type: string; reason: string | null; occurred_at: string }>;
+  [key: string]: unknown;
+}
+
+/** The answer to POST /api/messages?dry_run=1. Nothing was written. */
+export interface DryRunResult {
+  dry_run: true;
+  decision: "would_send" | "would_wait_for_approval" | "blocked" | string;
+  status: string;
+  reason: string | null;
+  rendered?: {
+    from?: string;
+    to?: string;
+    reply_to?: string | null;
+    subject?: string;
+    text?: string | null;
+    html?: string | null;
+  };
+  [key: string]: unknown;
+}
+
+export interface ListMessagesOptions {
+  contact_id?: string;
+  status?: string;
+  limit?: number;
+  before?: string;
+}
+
+export interface ListMessagesResult {
+  messages: MessageRow[];
+  has_more?: boolean;
+  next_before?: string;
+  [key: string]: unknown;
+}
+
+export interface ContactRow {
+  id: string;
+  name?: string;
+  external_ref?: string | null;
+  is_internal?: boolean;
+  addresses?: Array<{
+    channel: string;
+    address: string;
+    suppressed?: boolean;
+    suppressed_reason?: string | null;
+  }>;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+export interface ContactConsent {
+  state: "granted" | "revoked" | "unknown";
+  source?: string;
+  wording?: string;
+}
+
+export interface CreateContactBody {
+  name?: string;
+  email?: string;
+  external_ref?: string;
+  is_internal?: boolean;
+  consent?: ContactConsent;
+}
+
+export interface UpdateContactPatch {
+  name?: string;
+  external_ref?: string;
+  is_internal?: boolean;
+  consent?: ContactConsent;
+}
+
+export interface TemplateRow {
+  id: string;
+  name: string;
+  channel?: string;
+  category?: string;
+  subject?: string;
+  text?: string | null;
+  html?: string | null;
+  /** Names found in {{name}} placeholders across subject, text and html. */
+  variables?: string[];
+  version?: number;
+  [key: string]: unknown;
+}
+
+export interface ListTemplatesResult {
+  templates: TemplateRow[];
+  [key: string]: unknown;
 }
 
 export const client = {
@@ -739,6 +1037,153 @@ export const client = {
       throw err;
     }
   },
+
+  // -------- Outbound (0.7.0) — all on GOPIGEON_GRANT_KEY ---------------------
+  //
+  // Each returns {status, body}: the HTTP status and the API's JSON, untouched.
+  // A non-2xx answer throws GopigeonError with the same two (status, body).
+
+  /** POST /api/messages (scope messages:send). 202 stored as queued or
+   *  pending_approval; 200 for a dry run or an idempotent replay; 422 (thrown)
+   *  when the message was stored as blocked. opts.dryRun appends ?dry_run=1:
+   *  every check runs and nothing is written or sent.
+   *
+   *  The backend compares a repeated Idempotency-Key by the hash of the raw
+   *  body, so the body is built key by key in one fixed order: the same input
+   *  always serializes to the same bytes. */
+  async sendMessage(
+    body: SendMessageBody,
+    opts?: SendMessageOptions,
+  ): Promise<OutboundAnswer<MessageRow | DryRunResult>> {
+    const wire: Record<string, unknown> = {};
+    const order: Array<keyof SendMessageBody> = [
+      "to",
+      "contact_id",
+      "template",
+      "variables",
+      "subject",
+      "text",
+      "html",
+      "sender_id",
+      "from",
+      "reply_to",
+      "metadata",
+    ];
+    for (const k of order) {
+      if (body[k] !== undefined) wire[k] = body[k];
+    }
+    const headers: Record<string, string> = {};
+    if (opts?.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+    return outboundRequest<MessageRow | DryRunResult>(
+      opts?.dryRun ? "/api/messages?dry_run=1" : "/api/messages",
+      {
+        method: "POST",
+        contentType: "application/json",
+        headers,
+        body: JSON.stringify(wire),
+      },
+    );
+  },
+
+  /** GET /api/messages/:id (scope messages:read) — the message with its
+   *  subject, bodies and events[]. */
+  async getMessage(messageId: string): Promise<OutboundAnswer<MessageRow>> {
+    return outboundRequest<MessageRow>(
+      `/api/messages/${encodeURIComponent(messageId)}`,
+      { method: "GET" },
+    );
+  },
+
+  /** GET /api/messages?contact_id=&status=&limit=&before= (scope
+   *  messages:read). Newest first, no bodies. With contact_id this is the
+   *  thread with one person. `before` is the OUT-25 cursor. */
+  async listMessages(
+    opts: ListMessagesOptions = {},
+  ): Promise<OutboundAnswer<ListMessagesResult>> {
+    const qs = new URLSearchParams();
+    if (opts.contact_id) qs.set("contact_id", opts.contact_id);
+    if (opts.status) qs.set("status", opts.status);
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.before) qs.set(OUT25.listBeforeParam, opts.before);
+    const q = qs.toString();
+    return outboundRequest<ListMessagesResult>(
+      `/api/messages${q ? "?" + q : ""}`,
+      { method: "GET" },
+    );
+  },
+
+  /** The contact that has this email address or external_ref, or null.
+   *  GET /api/contacts?email= or ?external_ref= is an exact lookup that
+   *  answers one contact or none. The answer is still checked here: a backend
+   *  that ignores the parameter answers with unrelated contacts, and none of
+   *  those may be taken for the person asked about. On such a backend a miss
+   *  here is settled by the create that follows (409 with contact_id). */
+  async findContact(
+    by: "email" | "external_ref",
+    value: string,
+  ): Promise<ContactRow | null> {
+    const wanted = by === "email" ? value.trim().toLowerCase() : value;
+    const res = await outboundRequest<{ contacts?: unknown }>(
+      contactLookupPath(by, wanted),
+      { method: "GET" },
+    );
+    const rows = Array.isArray(res.body?.contacts)
+      ? (res.body.contacts as ContactRow[])
+      : [];
+    return rows.find((c) => contactMatches(c, by, wanted)) ?? null;
+  },
+
+  /** GET /api/contacts/:id (scope messages:read) — contact with consents[]. */
+  async getContact(contactId: string): Promise<OutboundAnswer<ContactRow>> {
+    return outboundRequest<ContactRow>(
+      `/api/contacts/${encodeURIComponent(contactId)}`,
+      { method: "GET" },
+    );
+  },
+
+  /** POST /api/contacts (scope messages:send) -> 201. A duplicate is a 409
+   *  (thrown); see conflictContactId for the id it may name. */
+  async createContact(
+    body: CreateContactBody,
+  ): Promise<OutboundAnswer<ContactRow>> {
+    return outboundRequest<ContactRow>("/api/contacts", {
+      method: "POST",
+      contentType: "application/json",
+      body: JSON.stringify(body),
+    });
+  },
+
+  /** PATCH /api/contacts/:id (scope messages:send). Only the keys present are
+   *  written; `is_internal: false` is a real write (the backend tells a false
+   *  from a missing key). A consent object appends a row. */
+  async updateContact(
+    contactId: string,
+    patch: UpdateContactPatch,
+  ): Promise<OutboundAnswer<ContactRow>> {
+    return outboundRequest<ContactRow>(
+      `/api/contacts/${encodeURIComponent(contactId)}`,
+      {
+        method: "PATCH",
+        contentType: "application/json",
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  /** GET /api/templates (scope messages:send). */
+  async listTemplates(): Promise<OutboundAnswer<ListTemplatesResult>> {
+    return outboundRequest<ListTemplatesResult>("/api/templates", {
+      method: "GET",
+    });
+  },
+
+  /** GET /api/templates/:id-or-name (scope messages:send). */
+  async getTemplate(idOrName: string): Promise<OutboundAnswer<TemplateRow>> {
+    return outboundRequest<TemplateRow>(
+      `/api/templates/${encodeURIComponent(idOrName)}`,
+      { method: "GET" },
+    );
+  },
 };
 
 /** Expose hasApiKey for tools.ts to branch on without throwing. */
@@ -750,4 +1195,17 @@ export function hasApiKey(): boolean {
  *  RESEARCH Open Question #1 + CONTEXT.md D-A1). */
 export function hasQueueApiKey(): boolean {
   return Boolean(queueApiKey());
+}
+
+/** Expose hasGrantKey for the outbound tools. True only for GOPIGEON_GRANT_KEY;
+ *  GOPIGEON_API_KEY being set does not make this true. */
+export function hasGrantKey(): boolean {
+  return Boolean(grantKey());
+}
+
+/** True when GOPIGEON_GRANT_KEY has the shape of a grant key (gk_...). The API
+ *  treats anything else as "not a grant key" and answers 401. */
+export function grantKeyLooksValid(): boolean {
+  const key = grantKey();
+  return Boolean(key && key.startsWith("gk_"));
 }

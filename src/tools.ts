@@ -4,7 +4,16 @@ import {
   client,
   hasApiKey,
   hasQueueApiKey,
+  hasGrantKey,
+  grantKeyLooksValid,
+  conflictContactId,
+  listPaging,
   GopigeonError,
+  type SendMessageBody,
+  type ListMessagesResult,
+  type ContactRow,
+  type UpdateContactPatch,
+  type TemplateRow,
   type CreateOwnedFormBody,
   type DestinationSpec,
   type AddDestinationSpec,
@@ -18,6 +27,161 @@ const API_KEY_MISSING_MSG =
 
 const QUEUE_KEY_MISSING_MSG =
   "GOPIGEON_QUEUE_API_KEY is not set. Create a queue with the create_queue tool first to receive a queue_api_key (shown ONCE), then set it as the GOPIGEON_QUEUE_API_KEY environment variable in your MCP config.";
+
+const GRANT_KEY_MISSING_MSG =
+  "GOPIGEON_GRANT_KEY is not set. The outbound tools need a grant key (it starts with gk_). " +
+  "A signed-in person issues one in the gopigeon dashboard (https://gopigeon.dev) under Outbound, Grants; the key is shown once, so it has to be copied then. " +
+  "Set it as the GOPIGEON_GRANT_KEY environment variable in your MCP config and restart the server. " +
+  "GOPIGEON_API_KEY does not work for these tools: the API refuses it on every outbound route. No tool here can issue a grant.";
+
+const GRANT_KEY_SHAPE_MSG =
+  "GOPIGEON_GRANT_KEY is set but is not a grant key: a grant key starts with gk_. " +
+  "An account API key (GOPIGEON_API_KEY) or a queue key cannot be used for outbound. " +
+  "A signed-in person issues a grant key in the gopigeon dashboard under Outbound, Grants; the key is shown once.";
+
+type ToolAnswer = {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+};
+
+/** The answer an outbound tool gives when the grant key is missing or is
+ *  plainly not one, or undefined when the call may go ahead. No request is
+ *  made in either case. */
+function grantKeyProblem(): ToolAnswer | undefined {
+  if (!hasGrantKey()) {
+    return { content: [{ type: "text", text: GRANT_KEY_MISSING_MSG }], isError: true };
+  }
+  if (!grantKeyLooksValid()) {
+    return { content: [{ type: "text", text: GRANT_KEY_SHAPE_MSG }], isError: true };
+  }
+  return undefined;
+}
+
+/** `reason` when the API sent one as a string. The backend writes "no reason"
+ *  as null, and an empty value can arrive as []; neither is a reason. */
+function reasonOf(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const r = (body as Record<string, unknown>).reason;
+  return typeof r === "string" && r.length > 0 ? r : undefined;
+}
+
+/** Plain words for each machine-readable reason. `status` is the HTTP status,
+ *  which tells the two kinds of not_granted apart. */
+function explainReason(reason: string | undefined, status: number): string | undefined {
+  switch (reason) {
+    case "not_granted":
+      if (status === 401) {
+        return "The grant key was not accepted: it is unknown, was revoked, or has expired. A signed-in person has to issue a new grant in the gopigeon dashboard (Outbound, Grants) and GOPIGEON_GRANT_KEY has to be set to the new key. Retrying with the same key will not help.";
+      }
+      return "The grant key is valid but is not allowed to do this: the grant lacks the needed scope, does not list that sender, or the action is reserved for a signed-in person. A person can issue a grant with the right scopes and senders in the gopigeon dashboard (Outbound, Grants). Retrying will not help.";
+    case "sender_unverified":
+      return "The sender domain cannot be used: it does not exist on this account, or its DNS records are not verified (or it was suspended). A signed-in person has to finish verifying the domain in the gopigeon dashboard (Outbound, Senders). No tool here can verify a sender.";
+    case "invalid_recipient":
+      return "The recipient cannot be written to: the address is not a valid email address, the contact was not found or has no such address, or the address is suppressed because an earlier email bounced or was reported as spam. Do not retry with the same recipient.";
+    case "missing_variable":
+      return "The template needs variables that were not given (see `missing`). Each must be a string or a number. Use get_template to see every variable the template needs, then call again with all of them.";
+    case "channel_unavailable":
+      return "Only email can be sent. The requested channel is not available.";
+    case "paused":
+      return "Sending is paused for this account. A signed-in person switched it off in the gopigeon dashboard (Outbound settings) and only they can switch it back on. Nothing was sent.";
+    case "cap_reached":
+      return "A daily sending limit was reached: the account's limit, this grant's limit, or this grant's limit for one recipient (counted over the last 24 hours). Nothing was sent. Wait, or ask a person to raise the limit in the gopigeon dashboard; do not retry in a loop.";
+    case "rate_limited":
+      return "Too many send requests from this grant in one minute. Wait about a minute and try again.";
+    default:
+      return undefined;
+  }
+}
+
+/** Plain words for an HTTP status that came without a known reason. */
+function explainStatus(status: number): string | undefined {
+  switch (status) {
+    case 401:
+      return "The API did not accept the credential. Outbound routes take only a grant key (gk_...) in GOPIGEON_GRANT_KEY; an account API key is refused. A signed-in person issues a grant in the gopigeon dashboard (Outbound, Grants).";
+    case 403:
+      return "The grant key is not allowed to do this. A signed-in person decides what a grant may do in the gopigeon dashboard (Outbound, Grants).";
+    case 422:
+      return "The request was understood but refused. If you passed an idempotency_key, it was already used with different arguments: use a new key for a new email, or the same arguments to get the first message back.";
+    case 404:
+      return "Not found: nothing with that id or name exists on this account.";
+    case 429:
+      return "Too many requests. Wait about a minute and try again.";
+    default:
+      return undefined;
+  }
+}
+
+/** The error answer every outbound tool gives. The API's JSON body is passed
+ *  through unchanged in structuredContent (status and reason included), with
+ *  the HTTP status beside it; the text explains it in plain words. */
+function outboundError(err: unknown, extra?: string): ToolAnswer {
+  if (!(err instanceof GopigeonError)) {
+    return { content: [{ type: "text", text: `Error: ${String(err)}` }], isError: true };
+  }
+  if (err.status === 0) {
+    // Raised by the client before any request (e.g. the key is not set).
+    return { content: [{ type: "text", text: `Error: ${err.message}` }], isError: true };
+  }
+  const body =
+    err.body && typeof err.body === "object" && !Array.isArray(err.body)
+      ? (err.body as Record<string, unknown>)
+      : {};
+  const reason = reasonOf(body);
+  const status = typeof body.status === "string" ? body.status : undefined;
+  const head =
+    status === "blocked"
+      ? `Message ${String(body.id ?? "")} was NOT sent: it is stored as blocked (HTTP ${err.status}${reason ? `, reason ${reason}` : ""}).`
+      : `Error (HTTP ${err.status}${reason ? `, reason ${reason}` : ""}): ${err.message}`;
+  const why = explainReason(reason, err.status) ?? explainStatus(err.status);
+  return {
+    content: [
+      { type: "text", text: [head, why, extra].filter(Boolean).join("\n") },
+    ],
+    structuredContent: { http_status: err.status, ...body },
+    isError: true,
+  };
+}
+
+function summarizeMessages(body: ListMessagesResult, empty: string): string {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const paging = listPaging(body);
+  const more =
+    paging.has_more === true
+      ? paging.next_before
+        ? `\nMore remain: pass before=${paging.next_before} for the next page.`
+        : "\nMore remain."
+      : "";
+  if (messages.length === 0) return empty + more;
+  const lines = messages.map((m) => {
+    const reason = reasonOf(m);
+    return `  ${m.id} — ${m.status}${reason ? ` (${reason})` : ""} — to ${String(m.to ?? "")} — ${String(m.created_at ?? "")}`;
+  });
+  return `${messages.length} message(s), newest first:\n${lines.join("\n")}${more}`;
+}
+
+function variableList(t: TemplateRow): string {
+  const vars = Array.isArray(t.variables) ? t.variables : [];
+  return vars.length === 0 ? "none" : vars.join(", ");
+}
+
+function contactHasEmail(contact: ContactRow, email: string): boolean {
+  const want = email.trim().toLowerCase();
+  return (
+    Array.isArray(contact.addresses) &&
+    contact.addresses.some(
+      (a) => typeof a?.address === "string" && a.address.toLowerCase() === want,
+    )
+  );
+}
+
+function describeContact(contact: ContactRow): string {
+  const address = Array.isArray(contact.addresses) ? contact.addresses[0]?.address : undefined;
+  const parts = [address, contact.external_ref ? `external_ref ${contact.external_ref}` : undefined]
+    .filter(Boolean)
+    .join(", ");
+  return parts ? ` (${parts})` : "";
+}
 
 export function registerAllTools(server: McpServer): void {
   // -------- create_endpoint (branches on hasApiKey — Phase 19 OWN-01) --------
@@ -830,7 +994,9 @@ export function registerAllTools(server: McpServer): void {
         dlq_nack_threshold: z
           .number()
           .optional()
-          .describe("After N nacks, message routes to DLQ. Default 10."),
+          .describe(
+            "No effect. The dead-letter queue was retired: a queue is an append-only log with a TTL and a depth cap, and there is no nack. The value is still accepted and stored.",
+          ),
       },
     },
     async ({
@@ -911,7 +1077,7 @@ export function registerAllTools(server: McpServer): void {
           .optional()
           .default(false)
           .describe(
-            "Optional dry-run flag (v1.3 MCP-02). When true, appends `?dry_run=1` to the request — backend runs the full guard cascade (Bearer auth, body-size guard, read-only quota preview) and returns a routing preview only: sends nothing, no AMQP publish, no quota counter increment, no idempotency cache write. Use this to verify queue wiring before sending real messages or to validate Idempotency-Key headers without consuming a quota slot.",
+            "Optional dry-run flag (v1.3 MCP-02). When true, appends `?dry_run=1` to the request — backend runs the full guard cascade (Bearer auth, body-size guard, read-only quota preview) and returns a routing preview only: stores no message, no quota counter increment, no idempotency cache write. Use this to verify queue wiring before sending real messages or to validate Idempotency-Key headers without consuming a quota slot.",
           ),
       },
     },
@@ -1205,6 +1371,621 @@ export function registerAllTools(server: McpServer): void {
           ],
           isError: true,
         };
+      }
+    },
+  );
+
+  // ==========================================================================
+  // 0.7.0 (OUT-30) — outbound email tools, on a grant key.
+  //
+  // Seven tools over /api/messages, /api/contacts and /api/templates. All of
+  // them need GOPIGEON_GRANT_KEY (gk_...); GOPIGEON_API_KEY is refused by
+  // these routes and is never tried. Every answer passes the API's status and
+  // reason through unchanged, and a refusal is explained in plain words.
+  //
+  // What is NOT here, on purpose: issuing or revoking grants, verifying
+  // senders, writing templates, approving or rejecting messages. Those belong
+  // to a signed-in person in the dashboard.
+  // ==========================================================================
+
+  // -------- send_message (grant key; reaches a real person) --------
+  server.registerTool(
+    "send_message",
+    {
+      title: "Send an email to a real person",
+      description:
+        "Send one email through gopigeon. A SEND REACHES A REAL PERSON AND CANNOT BE RECALLED: once it is sent there is no undo, no edit and no delete. " +
+        "A send MAY WAIT FOR A PERSON'S APPROVAL: depending on the grant, the message is stored as `pending_approval` and goes out only after someone approves it in the gopigeon dashboard. This tool cannot approve it, and a waiting message is not a failure — do not send it again.\n\n" +
+        "RECOMMENDED: call with `dry_run: true` first. A dry run runs every check, returns the rendered email (from, to, subject, text, html) and a `decision` — `would_send`, `would_wait_for_approval` or `blocked` (with a `reason`) — and writes and sends nothing. Show the person the rendered email if there is any doubt, then repeat the call without dry_run.\n\n" +
+        "Requires GOPIGEON_GRANT_KEY (a grant key, gk_...). A signed-in person issues it in the gopigeon dashboard under Outbound, Grants; it is shown once. GOPIGEON_API_KEY does not work here.\n\n" +
+        "Recipient: `to` (an email address) or `contact_id` (con_..., see upsert_contact). Content: EITHER `template` (a template name or id, see list_templates) with `variables`, OR `subject` with `text` and/or `html`. A template needs every one of its variables, as a string or a number.\n\n" +
+        "Answers: `status` is `queued` (it will be sent), `pending_approval` (waiting for a person), or `blocked` (stored but not sent; `reason` says why: `paused`, `cap_reached` or `invalid_recipient`). A grant in approval mode always waits; a grant in template_direct mode sends a transactional template at once and holds everything else. Use get_message to follow a message to `sent`, `delivered` or `failed`.\n\n" +
+        "Retries: pass an `idempotency_key` on every real send. If a call times out or its answer is lost, repeat it with the SAME key and the SAME arguments: the first message is returned (`replayed: true`) and nothing is sent twice. Without a key, a repeated call sends a second email. The same key with different arguments is a 422.\n\n" +
+        "Refusals carry a `reason`: `not_granted` (401: the key is unknown, revoked or expired; 403: the grant lacks the scope or may not use that sender), `sender_unverified`, `invalid_recipient`, `missing_variable`, `channel_unavailable`, `paused`, `cap_reached`, `rate_limited`. Each is explained in the tool's answer.",
+      inputSchema: {
+        to: z
+          .string()
+          .optional()
+          .describe(
+            "Recipient email address. Give this or `contact_id`. With both, the address must be one the contact has.",
+          ),
+        contact_id: z
+          .string()
+          .optional()
+          .describe(
+            "Recipient contact (con_...). Give this or `to`. Sent to the contact's first email address.",
+          ),
+        template: z
+          .string()
+          .optional()
+          .describe(
+            "Template name or id (tpl_...). Use list_templates or get_template to see which variables it needs. Do not combine with subject/text/html.",
+          ),
+        variables: z
+          .record(z.string(), z.union([z.string(), z.number()]))
+          .optional()
+          .describe(
+            "Values for the template's {{placeholders}}, e.g. {first_name: 'Pat', time: 'Tuesday 3pm'}. Each must be a string or a number; a missing one is refused with reason missing_variable.",
+          ),
+        subject: z
+          .string()
+          .optional()
+          .describe("Subject line, one line. For a message without a template."),
+        text: z
+          .string()
+          .optional()
+          .describe("Plain-text body. For a message without a template; give text, html or both."),
+        html: z
+          .string()
+          .optional()
+          .describe("HTML body. For a message without a template; give text, html or both."),
+        sender_id: z
+          .string()
+          .optional()
+          .describe(
+            "Sender to send from (snd_...). Omit to use the account's default sender. The grant must list the sender and it must be verified.",
+          ),
+        from: z
+          .string()
+          .optional()
+          .describe(
+            "From address. Must be at the sender's domain. Omit for noreply@<sender domain>.",
+          ),
+        reply_to: z
+          .string()
+          .optional()
+          .describe("Reply-To email address."),
+        metadata: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe(
+            "Your own JSON object stored with the message (at most 4096 characters), e.g. {booking_id: 'b_123'}. Not shown to the recipient.",
+          ),
+        dry_run: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            "true: check everything and return the rendered email and the decision; nothing is stored and nothing is sent. Recommended before every real send.",
+          ),
+        idempotency_key: z
+          .string()
+          .optional()
+          .describe(
+            "Sent as the Idempotency-Key header. Repeating a send with the same key and the same arguments returns the first message instead of sending again. Use a fresh, unique value per intended email. Ignored on a dry run.",
+          ),
+      },
+      annotations: {
+        // A real send is neither read-only nor idempotent (without a key).
+        idempotentHint: false,
+      },
+    },
+    async ({
+      to,
+      contact_id,
+      template,
+      variables,
+      subject,
+      text,
+      html,
+      sender_id,
+      from,
+      reply_to,
+      metadata,
+      dry_run,
+      idempotency_key,
+    }) => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      try {
+        const body: SendMessageBody = {
+          to,
+          contact_id,
+          template,
+          // An empty object says nothing; leave it out.
+          variables: variables && Object.keys(variables).length > 0 ? variables : undefined,
+          subject,
+          text,
+          html,
+          sender_id,
+          from,
+          reply_to,
+          metadata: metadata && Object.keys(metadata).length > 0 ? metadata : undefined,
+        };
+        const res = await client.sendMessage(body, {
+          dryRun: dry_run === true,
+          idempotencyKey: idempotency_key,
+        });
+        const b = res.body as Record<string, unknown>;
+        const status = typeof b.status === "string" ? b.status : "unknown";
+        const reason = reasonOf(b);
+
+        if (b.dry_run === true) {
+          const decision = typeof b.decision === "string" ? b.decision : "unknown";
+          const rendered = (b.rendered ?? {}) as Record<string, unknown>;
+          const lines = [
+            `[dry-run] Nothing was stored or sent. Decision: ${decision} (status ${status}, reason ${reason ?? "none"}).`,
+          ];
+          if (decision === "would_send") {
+            lines.push("A real call would queue this email and send it to the person below.");
+          } else if (decision === "would_wait_for_approval") {
+            lines.push(
+              "A real call would store this email as pending_approval: it goes out only after a person approves it in the gopigeon dashboard.",
+            );
+          } else if (decision === "blocked") {
+            lines.push(
+              `A real call would be stored as blocked and not sent. ${explainReason(reason, 422) ?? ""}`.trim(),
+            );
+          }
+          lines.push(
+            `From: ${String(rendered.from ?? "")}`,
+            `To: ${String(rendered.to ?? "")}`,
+            `Subject: ${String(rendered.subject ?? "")}`,
+          );
+          return {
+            content: [{ type: "text", text: lines.join("\n") }],
+            structuredContent: b,
+          };
+        }
+
+        const id = String(b.id ?? "");
+        let textOut: string;
+        if (b.replayed === true) {
+          textOut =
+            `Message ${id} already exists for this idempotency key (HTTP ${res.status}, replayed). Nothing new was sent. ` +
+            `Its status is ${status}${reason ? `, reason ${reason}` : ""}.`;
+        } else if (status === "pending_approval") {
+          textOut =
+            `Message ${id} is stored and WAITING FOR A PERSON'S APPROVAL (status pending_approval, HTTP ${res.status}). ` +
+            `It has not been sent. Someone must approve it in the gopigeon dashboard; this tool cannot. Do not send it again. Check on it with get_message.`;
+        } else if (status === "queued") {
+          textOut =
+            `Message ${id} is queued and will be sent to ${String(b.to ?? "the recipient")} (status queued, HTTP ${res.status}). It cannot be recalled. ` +
+            `Follow it with get_message.`;
+        } else {
+          textOut = `Message ${id}: status ${status}${reason ? `, reason ${reason}` : ""} (HTTP ${res.status}).`;
+        }
+        return {
+          content: [{ type: "text", text: textOut }],
+          structuredContent: b,
+        };
+      } catch (err) {
+        return outboundError(err);
+      }
+    },
+  );
+
+  // -------- get_message (grant key; read-only) --------
+  server.registerTool(
+    "get_message",
+    {
+      title: "Get one outbound message",
+      description:
+        "Read one message you sent: its `status` and `reason`, the subject and bodies, and its `events` history. Requires GOPIGEON_GRANT_KEY (scope messages:read).\n\n" +
+        "status is one of pending_approval (waiting for a person), queued, sending, sent, delivered, failed, blocked, canceled. `reason` explains failed (provider_error, send_unconfirmed, bounced, bounced_temporary, provider_rejected, sender_unverified), blocked (paused, cap_reached, invalid_recipient) and canceled (grant_revoked, rejected).\n\n" +
+        "A spam complaint does NOT change the status: the message usually stays `delivered`. It shows only as a `complained` event here, so read `events`, not just `status`. This tool cannot approve, reject or cancel a message.",
+      inputSchema: {
+        message_id: z.string().describe("Message ID (msg_...) from send_message or list_messages."),
+      },
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+      },
+    },
+    async ({ message_id }) => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      try {
+        const res = await client.getMessage(message_id);
+        const m = res.body;
+        const reason = reasonOf(m);
+        const events = Array.isArray(m.events) ? m.events : [];
+        const trail = events
+          .map((e) => (typeof e?.reason === "string" ? `${e.type} (${e.reason})` : String(e?.type)))
+          .join(" -> ");
+        const complained = events.some((e) => e?.type === "complained");
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Message ${m.id} to ${String(m.to ?? "")}: status ${m.status}${reason ? `, reason ${reason}` : ""}.` +
+                (trail ? `\nEvents: ${trail}` : "") +
+                (complained
+                  ? "\nThe recipient marked this email as spam (complained). Their address is now suppressed; do not write to them again."
+                  : "") +
+                (m.status === "pending_approval"
+                  ? "\nIt is waiting for a person to approve it in the gopigeon dashboard."
+                  : ""),
+            },
+          ],
+          structuredContent: m,
+        };
+      } catch (err) {
+        return outboundError(err);
+      }
+    },
+  );
+
+  // -------- list_messages (grant key; read-only) --------
+  server.registerTool(
+    "list_messages",
+    {
+      title: "List outbound messages",
+      description:
+        "List the account's outbound messages, newest first, without bodies. Requires GOPIGEON_GRANT_KEY (scope messages:read). " +
+        "Filter by `status`; `limit` defaults to 50 and is at most 200. For the messages to one person use get_thread. For a message's body and event history use get_message.\n\n" +
+        "Paging: when the answer carries `has_more: true` and `next_before`, pass `next_before` back as `before` to read the next page. An API that does not page yet sends neither, and then `limit` is all there is.\n\n" +
+        "The list shows `status` only; a spam complaint is not a status and appears only in get_message's events.",
+      inputSchema: {
+        status: z
+          .enum([
+            "pending_approval",
+            "queued",
+            "sending",
+            "sent",
+            "delivered",
+            "failed",
+            "blocked",
+            "canceled",
+          ])
+          .optional()
+          .describe("Only messages with this status."),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(200)
+          .optional()
+          .describe("How many to return. Default 50, at most 200."),
+        before: z
+          .string()
+          .optional()
+          .describe("Paging cursor: the `next_before` value from the previous answer."),
+      },
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+      },
+    },
+    async ({ status, limit, before }) => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      try {
+        const res = await client.listMessages({ status, limit, before });
+        return {
+          content: [{ type: "text", text: summarizeMessages(res.body, "No messages.") }],
+          structuredContent: res.body,
+        };
+      } catch (err) {
+        return outboundError(err);
+      }
+    },
+  );
+
+  // -------- get_thread (grant key; read-only) --------
+  server.registerTool(
+    "get_thread",
+    {
+      title: "List the messages sent to one contact",
+      description:
+        "The thread with one person: every outbound message to a contact, newest first, without bodies. Requires GOPIGEON_GRANT_KEY (scope messages:read). " +
+        "Use it before writing to someone again, to see what they were already sent and whether anything bounced or was blocked. Get the contact_id from upsert_contact or from a message's `contact_id`. " +
+        "Paging works as in list_messages (`has_more`, `next_before`, `before`). Bodies and events are in get_message.",
+      inputSchema: {
+        contact_id: z.string().describe("Contact ID (con_...)."),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(200)
+          .optional()
+          .describe("How many to return. Default 50, at most 200."),
+        before: z
+          .string()
+          .optional()
+          .describe("Paging cursor: the `next_before` value from the previous answer."),
+      },
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+      },
+    },
+    async ({ contact_id, limit, before }) => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      try {
+        const res = await client.listMessages({ contact_id, limit, before });
+        return {
+          content: [
+            {
+              type: "text",
+              text: summarizeMessages(res.body, `No messages to contact ${contact_id}.`),
+            },
+          ],
+          structuredContent: res.body,
+        };
+      } catch (err) {
+        return outboundError(err);
+      }
+    },
+  );
+
+  // -------- upsert_contact (grant key; create or patch) --------
+  server.registerTool(
+    "upsert_contact",
+    {
+      title: "Create or update a contact",
+      description:
+        "Make sure a contact exists and is up to date, without creating a duplicate. Looks the contact up by `email`, then by `external_ref` (your own ID for the person); if one is found it is patched with the fields you gave, otherwise it is created. Requires GOPIGEON_GRANT_KEY (scopes messages:read for the lookup and messages:send for the write).\n\n" +
+        "Give `email`, `external_ref` or both. Optional: `name`, `is_internal` (true for a colleague or a test address rather than a customer), and `consent` ({state: granted|revoked|unknown, source, wording}) — record consent only as the person actually gave it; each consent object is appended to the contact's history and never rewrites it.\n\n" +
+        "The answer says what happened in `action`: `created`, `updated` or `unchanged`, and returns the contact. Calling it again with the same values changes nothing. " +
+        "Limits of the API: an existing contact's email address cannot be changed and a second address cannot be added; a contact cannot be deleted; a suppressed address (bounce or complaint) cannot be un-suppressed here.",
+      inputSchema: {
+        email: z
+          .string()
+          .optional()
+          .describe("The person's email address. Give this or external_ref."),
+        external_ref: z
+          .string()
+          .optional()
+          .describe(
+            "Your own stable ID for the person (a CRM or booking-system ID), at most 200 characters. Give this or email.",
+          ),
+        name: z.string().optional().describe("Display name, at most 200 characters."),
+        is_internal: z
+          .boolean()
+          .optional()
+          .describe("true for a teammate or test address; false for a customer. Omit to leave as it is."),
+        consent: z
+          .object({
+            state: z.enum(["granted", "revoked", "unknown"]),
+            source: z
+              .string()
+              .optional()
+              .describe("Where the consent came from, e.g. 'booking form'."),
+            wording: z
+              .string()
+              .optional()
+              .describe("The words the person agreed to."),
+          })
+          .optional()
+          .describe("A consent record to append. Omit unless you have one to record."),
+      },
+      annotations: {
+        // Repeating the call with the same values leaves the contact as it is
+        // (except that a consent object is appended each time).
+        idempotentHint: false,
+      },
+    },
+    async ({ email, external_ref, name, is_internal, consent }) => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      if (!email && !external_ref) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Error: upsert_contact needs an email or an external_ref to find or create the contact.",
+            },
+          ],
+          isError: true,
+        };
+      }
+      try {
+        // 1. Look up. A grant without messages:read gets 403 here; the create
+        //    below still settles it through the duplicate answer.
+        let found: ContactRow | null = null;
+        let foundId: string | undefined;
+        try {
+          if (email) found = await client.findContact("email", email);
+          if (!found && external_ref) {
+            found = await client.findContact("external_ref", external_ref);
+          }
+        } catch (err) {
+          if (!(err instanceof GopigeonError && err.status === 403)) throw err;
+        }
+        foundId = found?.id;
+
+        // 2. Not found: create. A 409 that names a contact means the lookup
+        //    missed it; carry on and patch that one.
+        if (!foundId) {
+          try {
+            const created = await client.createContact({
+              ...(name !== undefined ? { name } : {}),
+              ...(email ? { email } : {}),
+              ...(external_ref ? { external_ref } : {}),
+              ...(is_internal !== undefined ? { is_internal } : {}),
+              ...(consent ? { consent } : {}),
+            });
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Created contact ${created.body.id}${describeContact(created.body)}.`,
+                },
+              ],
+              structuredContent: {
+                action: "created",
+                http_status: created.status,
+                contact: created.body,
+              },
+            };
+          } catch (err) {
+            const dup =
+              err instanceof GopigeonError && err.status === 409
+                ? conflictContactId(err.body)
+                : undefined;
+            if (!dup) throw err;
+            foundId = dup;
+          }
+        }
+
+        // 3. Found: patch only what differs. When all we have is the id from
+        //    a 409, nothing is known about the contact, so every given field
+        //    is sent.
+        const patch: UpdateContactPatch = {};
+        if (name !== undefined && (!found || found.name !== name)) patch.name = name;
+        if (external_ref && (!found || found.external_ref !== external_ref)) {
+          patch.external_ref = external_ref;
+        }
+        if (is_internal !== undefined && (!found || found.is_internal !== is_internal)) {
+          patch.is_internal = is_internal;
+        }
+        if (consent) patch.consent = consent;
+
+        const emailNote =
+          email && found && !contactHasEmail(found, email)
+            ? ` Note: this contact was matched by external_ref and does not have the address ${email}; the API has no way to add an address to an existing contact.`
+            : "";
+
+        if (Object.keys(patch).length === 0) {
+          const current = found ?? (await client.getContact(foundId)).body;
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Contact ${foundId} already exists and matches; nothing changed.${emailNote}`,
+              },
+            ],
+            structuredContent: { action: "unchanged", contact: current },
+          };
+        }
+        const updated = await client.updateContact(foundId, patch);
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Updated contact ${foundId} — fields written: ${Object.keys(patch).join(", ")}.${emailNote}`,
+            },
+          ],
+          structuredContent: {
+            action: "updated",
+            http_status: updated.status,
+            contact: updated.body,
+          },
+        };
+      } catch (err) {
+        if (
+          err instanceof GopigeonError &&
+          err.status === 409 &&
+          !conflictContactId(err.body)
+        ) {
+          return outboundError(
+            err,
+            "A contact with this email or external_ref already exists, and the API did not say which one, so it could not be updated here. If you were changing an external_ref, another contact already has it.",
+          );
+        }
+        if (err instanceof GopigeonError && err.status === 409) {
+          // The patch was refused: the external_ref belongs to someone else.
+          return outboundError(
+            err,
+            `Another contact (${conflictContactId(err.body)}) already has this external_ref, so it was not written. Nothing changed. The two may be the same person entered twice; the API cannot merge contacts.`,
+          );
+        }
+        return outboundError(err);
+      }
+    },
+  );
+
+  // -------- list_templates (grant key; read-only) --------
+  server.registerTool(
+    "list_templates",
+    {
+      title: "List message templates",
+      description:
+        "List the account's message templates with the variables each one needs. Requires GOPIGEON_GRANT_KEY (scope messages:send). " +
+        "Each template has `name`, `id`, `category` (transactional or marketing), `subject`, `text`, `html`, `version`, and `variables`: the names of its {{placeholders}}, every one of which send_message must be given. " +
+        "Templates are written and edited by a signed-in person in the dashboard; this server has no tool that creates or changes one. A grant in template_direct mode sends a transactional template without waiting for approval.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+      },
+    },
+    async () => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      try {
+        const res = await client.listTemplates();
+        const templates = Array.isArray(res.body?.templates) ? res.body.templates : [];
+        const lines = templates.map(
+          (t) =>
+            `  ${t.name} (${t.id}, ${String(t.category ?? "")}, v${String(t.version ?? "")}) — variables: ${variableList(t)}`,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                templates.length === 0
+                  ? "No templates yet. A signed-in person writes them in the gopigeon dashboard; until then send_message needs subject with text or html."
+                  : `Templates:\n${lines.join("\n")}`,
+            },
+          ],
+          structuredContent: res.body,
+        };
+      } catch (err) {
+        return outboundError(err);
+      }
+    },
+  );
+
+  // -------- get_template (grant key; read-only) --------
+  server.registerTool(
+    "get_template",
+    {
+      title: "Get one message template",
+      description:
+        "Read one template by name or id: its subject, text, html, category, version and `variables` (the {{placeholder}} names send_message must be given). Requires GOPIGEON_GRANT_KEY (scope messages:send). Read-only: templates are edited by a signed-in person in the dashboard.",
+      inputSchema: {
+        template: z.string().describe("Template name (e.g. booking-confirmation) or id (tpl_...)."),
+      },
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+      },
+    },
+    async ({ template }) => {
+      const noKey = grantKeyProblem();
+      if (noKey) return noKey;
+      try {
+        const res = await client.getTemplate(template);
+        const t = res.body;
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Template ${t.name} (${t.id}, ${String(t.category ?? "")}, v${String(t.version ?? "")}).\n` +
+                `Variables: ${variableList(t)}\n` +
+                `Subject: ${String(t.subject ?? "")}`,
+            },
+          ],
+          structuredContent: t,
+        };
+      } catch (err) {
+        return outboundError(err);
       }
     },
   );

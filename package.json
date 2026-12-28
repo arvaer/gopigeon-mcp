@@ -1,6 +1,6 @@
 {
   "name": "@gopigeon/mcp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "MCP server for go pigeon — create zero-signup form endpoints from AI coding agents.",
   "keywords": [
     "mcp",
@@ -9,7 +9,9 @@
     "forms",
     "claude-code",
     "queues",
-    "queue"
+    "queue",
+    "email",
+    "outbound"
   ],
   "author": "Mikey Almeida",
   "license": "MIT",

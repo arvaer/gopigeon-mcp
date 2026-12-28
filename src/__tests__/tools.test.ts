@@ -702,9 +702,9 @@ describe("update_endpoint tool — Phase 21 UPD-01 drift guard", () => {
     expect(block).toContain("updateEndpoint requires at least one field in the patch");
   });
 
-  it("tools.ts has exactly 14 server.registerTool calls (9 baseline + 3 Phase-20 + 1 Phase-21 + 1 update_destination)", () => {
+  it("tools.ts has exactly 21 server.registerTool calls (9 baseline + 3 Phase-20 + 1 Phase-21 + 1 update_destination + 7 outbound in 0.7.0)", () => {
     const matches = src.match(/server\.registerTool\(/g) ?? [];
-    expect(matches.length).toBe(14);
+    expect(matches.length).toBe(21);
   });
 });
 

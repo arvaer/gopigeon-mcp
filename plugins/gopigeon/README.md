@@ -3,8 +3,8 @@
 Anonymous form endpoints and durable message queues for AI agents, packaged as a
 Claude Code plugin. Installing it gives you two things at once:
 
-- the **gopigeon MCP connector** (`@gopigeon/mcp`) — nine tools for creating form
-  endpoints and durable queues
+- the **gopigeon MCP connector** (`@gopigeon/mcp`) — twenty-one tools: fourteen
+  for form endpoints and durable queues, and seven for outbound email
 - the **gopigeon skill** — guidance that routes an agent straight to the right
   tool and explains the claim-flow gotcha and how to verify an integration
   without burning the one-shot claim event
@@ -19,7 +19,7 @@ Claude Code plugin. Installing it gives you two things at once:
 ## Setup
 
 The connector works with no configuration — `create_endpoint`, `inspect_endpoint`,
-and `create_queue` need no auth. Two optional environment variables unlock the
+and `create_queue` need no auth. Three optional environment variables unlock the
 rest:
 
 - `GOPIGEON_API_KEY` — enables `get_submissions`, `list_endpoints`, and
@@ -27,9 +27,13 @@ rest:
   dashboard.
 - `GOPIGEON_QUEUE_API_KEY` — enables `publish_to_queue`, `pull_queue`, and
   `ack_queue`. Returned once by `create_queue`.
+- `GOPIGEON_GRANT_KEY` — enables the outbound email tools (`send_message`,
+  `get_message`, `list_messages`, `get_thread`, `upsert_contact`,
+  `list_templates`, `get_template`). A grant key (`gk_...`) that a signed-in
+  person issues in the gopigeon dashboard under Outbound, Grants; shown once.
 
 Set whichever you need in your shell environment; the plugin's `.mcp.json`
-forwards them to the server. Omit both to run in anonymous mode.
+forwards them to the server. Omit all three to run in anonymous mode.
 
 ## Usage
 

@@ -1,10 +1,10 @@
 # @gopigeon/mcp
 
-MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints + durable queues for AI coding agents. Thirteen stdio tools, zero signup.
+MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints, durable queues and outbound email for AI coding agents. Twenty-one stdio tools; forms and queues need no signup.
 
 ## Tools
 
-Thirteen stdio tools across four surfaces.
+Twenty-one stdio tools across five surfaces.
 
 ### Forms (5 tools)
 
@@ -27,6 +27,18 @@ Thirteen stdio tools across four surfaces.
 - `pull_queue` — requires `GOPIGEON_QUEUE_API_KEY`. Omit `cursor` to resume after the last acked message; pass `0` to re-read from the start
 - `ack_queue` — requires `GOPIGEON_QUEUE_API_KEY`
 - `subscribe_form_to_queue` — requires `GOPIGEON_API_KEY` (forms-side, not queue-side)
+
+### Outbound email (7 tools, v0.7.0+)
+
+All seven need `GOPIGEON_GRANT_KEY` (see [Outbound email](#outbound-email-v070)).
+
+- `send_message` — send one email. **A send reaches a real person, cannot be recalled, and may wait for a person's approval.** Call it with `dry_run: true` first. Takes `to` or `contact_id`; `template` with `variables`, or `subject` with `text` and/or `html`; optional `sender_id`, `from`, `reply_to`, `metadata`, `idempotency_key`.
+- `get_message` — one message with its status, reason, bodies and event history. `readOnlyHint: true`.
+- `list_messages` — messages newest first, filtered by `status`, with `limit` and a `before` cursor. `readOnlyHint: true`.
+- `get_thread` — the messages sent to one `contact_id`. `readOnlyHint: true`.
+- `upsert_contact` — look a contact up by `email` or `external_ref`, then create or patch it.
+- `list_templates` — the account's templates and the variables each needs. `readOnlyHint: true`.
+- `get_template` — one template by name or id, with its variables. `readOnlyHint: true`.
 
 ### Utility (1 tool, works with both surfaces)
 
@@ -57,6 +69,41 @@ On exceed, `publish_to_queue` returns HTTP 402 with `auto_enqueued: true` — th
 For owned (Bearer-claimed) queues, the counter is per-user across every queue they own. For anonymous (unclaimed) queues, a separate per-source-IP counter applies; the envelope still persists, but replay requires the queue to be claimed AND the owner to upgrade.
 
 Read the full Free vs Pro section at [/docs/queues#free-vs-pro](https://gopigeon.dev/docs/queues#free-vs-pro).
+
+## Outbound email (v0.7.0+)
+
+Version 0.7.0 adds seven tools that send email and read back what was sent.
+
+> **Pinned to `^0.6.0` or any other 0.x caret range? You will not get 0.7.0.** For a 0.x version npm reads a caret as "this minor only": `@gopigeon/mcp@^0.6.0` resolves to 0.6.x and never to 0.7.0. Use `@gopigeon/mcp@latest` (as the snippets below do) or change the pin to `^0.7.0`.
+
+**A third credential.** Outbound routes take a grant key (`gk_` + 64 hex) and nothing else an agent holds. `GOPIGEON_API_KEY` is refused by every one of them with 401, so the server never tries it; and the grant key is never sent to a forms or queue route. A signed-in person issues a grant in the gopigeon dashboard under **Outbound, Grants**. The key is shown once. Set it as `GOPIGEON_GRANT_KEY`. Without it each outbound tool answers with these instructions and makes no request.
+
+**What a grant decides.** Which sender domains the agent may send from, its scopes (`messages:send`, `messages:read`), its daily limits, and its send mode:
+
+- `approval` (the default) — every message the agent writes is stored as `pending_approval` and goes out only when a person approves it in the dashboard.
+- `template_direct` — a transactional template is sent at once; anything else waits for approval.
+
+**Send safely.** A sent email cannot be recalled. `send_message` with `dry_run: true` runs every check, returns the rendered email and a `decision` (`would_send`, `would_wait_for_approval` or `blocked`) and writes nothing. For a real send, pass an `idempotency_key`: repeating the call with the same key and the same arguments returns the first message (`replayed: true`) instead of sending a second one.
+
+**Answers are the API's own.** Each tool returns the API's JSON unchanged in `structuredContent`, `status` and `reason` included. A refusal also carries `http_status`, and the text explains it in plain words:
+
+| `reason` | Usual HTTP status | Meaning |
+| --- | --- | --- |
+| `not_granted` | 401 | The grant key is unknown, revoked or expired. A person must issue a new one. |
+| `not_granted` | 403 | The key is valid but the grant lacks the scope, or does not list that sender. |
+| `sender_unverified` | 404, 409 | The sender domain is missing, not verified, or suspended. |
+| `invalid_recipient` | 400, 404, 422 | Bad address, unknown contact, or an address suppressed after a bounce or complaint. |
+| `missing_variable` | 400 | The template needs variables that were not given (`missing` lists them). |
+| `channel_unavailable` | 400 | Only email can be sent. |
+| `paused` | 422 | A person paused sending for the account. The message is stored as `blocked`. |
+| `cap_reached` | 422 | A daily limit was reached. The message is stored as `blocked`. |
+| `rate_limited` | 429 | Too many sends from this grant in one minute. |
+
+A 422 with no `reason` means the `idempotency_key` was already used with different arguments.
+
+A spam complaint is not a status: the message usually stays `delivered`. It appears as a `complained` event in `get_message`.
+
+**What these tools do not do.** No tool issues or revokes grants, verifies senders, writes or edits templates, or approves or rejects messages. Those are a signed-in person's decisions and stay in the dashboard.
 
 ## Queues: ownership and resuming (v0.6.0+)
 
@@ -113,7 +160,7 @@ Before consuming the one-shot claim event, agents can verify endpoint wiring wit
 
 ### Dry-run mode — `dry_run` flag on existing tools
 
-Pass `dry_run: true` to `create_endpoint` or `publish_to_queue`. The tool appends `?dry_run=1` to the outgoing request; the backend runs the full guard cascade (CORS, rate-limit, honeypot, quota read for forms; Bearer auth, body-size guard, read-only quota preview for queues) and returns a routing preview only — sends nothing, no claim email, no funnel event, no quota counter, no AMQP publish.
+Pass `dry_run: true` to `create_endpoint` or `publish_to_queue`. The tool appends `?dry_run=1` to the outgoing request; the backend runs the full guard cascade (CORS, rate-limit, honeypot, quota read for forms; Bearer auth, body-size guard, read-only quota preview for queues) and returns a routing preview only — sends nothing, no claim email, no funnel event, no quota counter, no queue message stored.
 
 ```jsonc
 // MCP tool call (Claude Code):
@@ -188,6 +235,9 @@ claude mcp add --transport stdio --env GOPIGEON_API_KEY=YOUR_KEY gopigeon -- npx
 
 # With queue API key for publish/pull/ack
 claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -- npx -y @gopigeon/mcp@latest
+
+# With a grant key for outbound email (send_message and the six tools around it)
+claude mcp add --transport stdio --env GOPIGEON_GRANT_KEY=YOUR_GRANT_KEY gopigeon -- npx -y @gopigeon/mcp@latest
 ```
 
 ## Install (Cursor / generic JSON config)
@@ -201,14 +251,15 @@ claude mcp add --transport stdio --env GOPIGEON_QUEUE_API_KEY=YOUR_QK gopigeon -
       "args": ["-y", "@gopigeon/mcp@latest"],
       "env": {
         "GOPIGEON_API_KEY": "${GOPIGEON_API_KEY}",
-        "GOPIGEON_QUEUE_API_KEY": "${GOPIGEON_QUEUE_API_KEY}"
+        "GOPIGEON_QUEUE_API_KEY": "${GOPIGEON_QUEUE_API_KEY}",
+        "GOPIGEON_GRANT_KEY": "${GOPIGEON_GRANT_KEY}"
       }
     }
   }
 }
 ```
 
-Both env vars are optional — omit either to disable that surface. The server boots without keys and exposes only the no-auth tools (`create_endpoint`, `create_queue`).
+All three keys are optional — omit one to disable that surface. The server boots without keys and exposes only the no-auth tools (`create_endpoint`, `create_queue`).
 
 ## Environment
 
@@ -216,14 +267,15 @@ Both env vars are optional — omit either to disable that surface. The server b
 - `GOPIGEON_BASE_URL` — Legacy alias for `GOPIGEON_API_BASE` (backward-compat, one release). Use `GOPIGEON_API_BASE` for new configurations.
 - `GOPIGEON_API_KEY` — Forms-side. Required for `get_submissions`, `list_endpoints`, and `subscribe_form_to_queue`. Generate via `POST /api/keys` from the dashboard.
 - `GOPIGEON_QUEUE_API_KEY` — Queue-side. Required for `publish_to_queue`, `pull_queue`, `ack_queue`. Returned ONCE by `create_queue`; never re-issued.
+- `GOPIGEON_GRANT_KEY` — Outbound (v0.7.0+). A grant key (`gk_...`), required for `send_message`, `get_message`, `list_messages`, `get_thread`, `upsert_contact`, `list_templates` and `get_template`. A signed-in person issues it in the dashboard under Outbound, Grants; it is shown once.
 
-The two API keys live on different trust boundaries — a forms key cannot publish to queues, and a queue key cannot read form submissions. `subscribe_form_to_queue` is the one cross-surface tool, and it authenticates on the forms side (it mutates `forms.queue_id`).
+The three keys live on different trust boundaries — a forms key cannot publish to queues or send email, a queue key cannot read form submissions, and a grant key reaches only the outbound routes. `subscribe_form_to_queue` is the one cross-surface tool, and it authenticates on the forms side (it mutates `forms.queue_id`).
 
 ## Get an API Key
 
 ```bash
 # Log in first, then:
-curl -X POST https://gopigeon.dev/api/keys \
+curl -X POST https://api.gopigeon.dev/api/keys \
   -H "Authorization: Bearer <your_session_token>" \
   -H "Content-Type: application/json" \
   -d '{"name":"claude-code"}'
