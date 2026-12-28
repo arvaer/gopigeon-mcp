@@ -573,6 +573,43 @@ describe("Gopigeon MCP outbound tools (OUT-30)", () => {
       vi.stubEnv("GOPIGEON_GRANT_KEY", GK);
     });
 
+    // The reasons the API and the worker write (backend/src/outbound.lisp,
+    // backend/worker-rs/src/outbound). The same lists are in openapi.lisp,
+    // llms-txt.lisp, the README and the docs; change them together.
+    it("description names every status and every reason a message can carry", () => {
+      const desc = getToolDescription(server, "get_message");
+      const within = (label: string) => {
+        const m = desc.match(new RegExp(`${label} \\(([^)]*)\\)`));
+        return (m?.[1] ?? "").split(", ").sort();
+      };
+      for (const status of [
+        "pending_approval",
+        "queued",
+        "sending",
+        "sent",
+        "delivered",
+        "failed",
+        "blocked",
+        "canceled",
+      ]) {
+        expect(desc).toContain(status);
+      }
+      expect(within("failed")).toEqual(
+        [
+          "bounced",
+          "bounced_temporary",
+          "provider_rejected",
+          "provider_error",
+          "provider_unavailable",
+          "send_unconfirmed",
+          "sender_unverified",
+          "content_unreadable",
+        ].sort(),
+      );
+      expect(within("blocked")).toEqual(["cap_reached", "invalid_recipient", "paused"]);
+      expect(within("canceled")).toEqual(["grant_revoked", "paused", "rejected"]);
+    });
+
     it("GETs /api/messages/:id and returns the message with its events", async () => {
       const body = message({
         status: "delivered",

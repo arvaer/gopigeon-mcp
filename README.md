@@ -6,16 +6,16 @@ MCP server for [Gopigeon](https://gopigeon.dev) — anonymous form endpoints, du
 
 Twenty-one stdio tools across five surfaces.
 
-### Forms (5 tools)
+### Forms (4 tools)
 
 - `create_endpoint` — anonymous claim flow by default; **owned mode when `GOPIGEON_API_KEY` is set** (no claim email, no 30-day TTL — the form belongs to the authenticated user immediately). Pass `kind: "telemetry"` for a high-volume event endpoint (see [Telemetry endpoints](#telemetry-endpoints-v050)). Supports `dry_run: true` for forward-compat (see note below).
 - `update_endpoint` — requires `GOPIGEON_API_KEY`; patch shape — only the supplied fields are applied (`name`, `redirect_url`, `allowed_origins`, `is_active`). Omitted fields are preserved; re-applying the same patch is byte-identical (idempotent). Cannot change `kind`.
 - `get_submissions` — requires `GOPIGEON_API_KEY`; read submissions on endpoints you own. Pass `since` (ISO-8601 UTC) for incremental pulls (see [Incremental reads](#incremental-reads-v050)).
-- `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own. `readOnlyHint: true, idempotentHint: true`.
+- `list_endpoints` — requires `GOPIGEON_API_KEY`; list endpoints you own.
+
+### Destinations (4 tools)
+
 - `add_destination` — requires `GOPIGEON_API_KEY`; attach an email / slack / discord / webhook destination to an owned endpoint. CC/BCC unsupported — use N email destinations instead.
-
-### Destinations (3 tools)
-
 - `list_destinations` — requires `GOPIGEON_API_KEY`; list destinations on an owned endpoint. Secrets (signing secrets, full webhook URLs) are redacted in the response. `readOnlyHint: true, idempotentHint: true`.
 - `update_destination` — requires `GOPIGEON_API_KEY`; patch a destination's `type` / `config` / `is_active` in place (no delete-and-recreate). Use `{is_active: false}` to pause fan-out without losing config. Omitted fields are preserved. `idempotentHint: true`.
 - `remove_destination` — requires `GOPIGEON_API_KEY`; idempotent — removing an already-removed destination returns success (no error).
@@ -240,7 +240,7 @@ Prefer to wire the MCP server up by hand? The manual installs are below.
 ## Install (Claude Code)
 
 ```bash
-# Anonymous mode — create_endpoint + create_queue only
+# No key — create_endpoint, create_queue and inspect_endpoint work; the other tools say which key they need
 claude mcp add --transport stdio gopigeon -- npx -y @gopigeon/mcp@latest
 
 # With form API key for get_submissions + list_endpoints
@@ -272,13 +272,13 @@ claude mcp add --transport stdio --env GOPIGEON_GRANT_KEY=YOUR_GRANT_KEY gopigeo
 }
 ```
 
-All three keys are optional — omit one to disable that surface. The server boots without keys and exposes only the no-auth tools (`create_endpoint`, `create_queue`).
+All three keys are optional — omit one to disable that surface. The server boots without keys. All twenty-one tools are always listed; without a key only the no-auth tools (`create_endpoint`, `create_queue`, `inspect_endpoint`) work, and each of the others answers with the key it needs.
 
 ## Environment
 
 - `GOPIGEON_API_BASE` — API base URL (v0.3.0+, preferred). Defaults to `https://api.gopigeon.dev` (the queue API host). Override for self-hosted or local (`http://localhost:8090`). Do NOT use `https://gopigeon.dev` (marketing host, CSRF-gated).
 - `GOPIGEON_BASE_URL` — Legacy alias for `GOPIGEON_API_BASE` (backward-compat, one release). Use `GOPIGEON_API_BASE` for new configurations.
-- `GOPIGEON_API_KEY` — Forms-side. Required for `get_submissions`, `list_endpoints`, and `subscribe_form_to_queue`. Generate via `POST /api/keys` from the dashboard.
+- `GOPIGEON_API_KEY` — Forms-side. Required for `get_submissions`, `list_endpoints`, `update_endpoint`, the four destination tools and `subscribe_form_to_queue`; it also switches `create_endpoint` and `create_queue` to owned mode. A signed-in person generates it in the dashboard at https://gopigeon.dev/dashboard/account (API Keys), or with `POST /api/keys` (see [Get an API Key](#get-an-api-key)).
 - `GOPIGEON_QUEUE_API_KEY` — Queue-side. Required for `publish_to_queue`, `pull_queue`, `ack_queue`. Returned ONCE by `create_queue`; never re-issued.
 - `GOPIGEON_GRANT_KEY` — Outbound (v0.7.0+). A grant key (`gk_...`), required for `send_message`, `get_message`, `list_messages`, `get_thread`, `upsert_contact`, `list_templates` and `get_template`. A signed-in person issues it in the dashboard under Outbound, Grants; it is shown once.
 

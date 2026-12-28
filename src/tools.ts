@@ -23,7 +23,7 @@ import {
 } from "./client.js";
 
 const API_KEY_MISSING_MSG =
-  "GOPIGEON_API_KEY is not set. Generate one at https://gopigeon.dev/docs/curl.html and pass it as the GOPIGEON_API_KEY environment variable in your MCP config.";
+  "GOPIGEON_API_KEY is not set. A signed-in person generates one in the gopigeon dashboard at https://gopigeon.dev/dashboard/account (API Keys); pass it as the GOPIGEON_API_KEY environment variable in your MCP config.";
 
 const QUEUE_KEY_MISSING_MSG =
   "GOPIGEON_QUEUE_API_KEY is not set. Create a queue with the create_queue tool first to receive a queue_api_key (shown ONCE), then set it as the GOPIGEON_QUEUE_API_KEY environment variable in your MCP config.";
@@ -1582,7 +1582,7 @@ export function registerAllTools(server: McpServer): void {
       title: "Get one outbound message",
       description:
         "Read one message you sent: its `status` and `reason`, the subject and bodies, and its `events` history. Requires GOPIGEON_GRANT_KEY (scope messages:read).\n\n" +
-        "status is one of pending_approval (waiting for a person), queued, sending, sent, delivered, failed, blocked, canceled. `reason` explains failed (provider_error, send_unconfirmed, bounced, bounced_temporary, provider_rejected, sender_unverified), blocked (paused, cap_reached, invalid_recipient) and canceled (grant_revoked, rejected).\n\n" +
+        "status is one of pending_approval (waiting for a person), queued, sending, sent, delivered, failed, blocked, canceled. `reason` explains failed (bounced, bounced_temporary, provider_rejected, provider_error, provider_unavailable, send_unconfirmed, sender_unverified, content_unreadable), blocked (paused, cap_reached, invalid_recipient) and canceled (rejected, grant_revoked, paused); it is null otherwise. `send_unconfirmed` means the mail provider did not confirm the send in time: the email may have gone out, so do not send it again without asking.\n\n" +
         "A spam complaint does NOT change the status: the message usually stays `delivered`. It shows only as a `complained` event here, so read `events`, not just `status`. This tool cannot approve, reject or cancel a message.",
       inputSchema: {
         message_id: z.string().describe("Message ID (msg_...) from send_message or list_messages."),

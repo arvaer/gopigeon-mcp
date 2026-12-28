@@ -1,7 +1,7 @@
 # gopigeon plugin
 
-Anonymous form endpoints and durable message queues for AI agents, packaged as a
-Claude Code plugin. Installing it gives you two things at once:
+Anonymous form endpoints, durable message queues and outbound email for AI
+agents, packaged as a Claude Code plugin. Installing it gives you two things at once:
 
 - the **gopigeon MCP connector** (`@gopigeon/mcp`) — twenty-one tools: fourteen
   for form endpoints and durable queues, and seven for outbound email
@@ -13,7 +13,7 @@ Claude Code plugin. Installing it gives you two things at once:
 
 | Component  | What it does                                                              |
 | ---------- | ------------------------------------------------------------------------- |
-| MCP server | `.mcp.json` runs `npx @gopigeon/mcp` — the form/queue connector           |
+| MCP server | `.mcp.json` runs `npx @gopigeon/mcp@latest` — forms, queues, outbound email |
 | Skill      | `skills/gopigeon/SKILL.md` — when and how to use the connector            |
 
 ## Setup
@@ -22,9 +22,10 @@ The connector works with no configuration — `create_endpoint`, `inspect_endpoi
 and `create_queue` need no auth. Three optional environment variables unlock the
 rest:
 
-- `GOPIGEON_API_KEY` — enables `get_submissions`, `list_endpoints`, and
-  `subscribe_form_to_queue`. Generate one with `POST /api/keys` from the gopigeon
-  dashboard.
+- `GOPIGEON_API_KEY` — enables `get_submissions`, `list_endpoints`,
+  `update_endpoint`, the four destination tools and `subscribe_form_to_queue`.
+  Generate one in the gopigeon dashboard at
+  https://gopigeon.dev/dashboard/account (API Keys).
 - `GOPIGEON_QUEUE_API_KEY` — enables `publish_to_queue`, `pull_queue`, and
   `ack_queue`. Returned once by `create_queue`.
 - `GOPIGEON_GRANT_KEY` — enables the outbound email tools (`send_message`,
@@ -38,7 +39,8 @@ forwards them to the server. Omit all three to run in anonymous mode.
 ## Usage
 
 The skill triggers on its own when you ask for a contact form, a form endpoint,
-a webhook receiver, or an ingest queue — there is nothing to invoke manually.
+a webhook receiver, an ingest queue, or one email to one person — there is
+nothing to invoke manually.
 Just describe what you want ("add a contact form to my site that emails me") and
 the agent will route to `create_endpoint` and wire it up.
 

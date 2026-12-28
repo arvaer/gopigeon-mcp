@@ -1,7 +1,7 @@
 {
   "name": "gopigeon",
-  "version": "0.1.0",
-  "description": "Anonymous form endpoints and durable queues for AI agents — bundles the gopigeon MCP connector and a skill that teaches agents how to use it.",
+  "version": "0.7.0",
+  "description": "Anonymous form endpoints, durable queues and outbound email for AI agents — bundles the gopigeon MCP connector (twenty-one tools) and a skill that teaches agents how to use it. Outbound email needs a grant key a person issues.",
   "author": {
     "name": "Mikey Almeida",
     "email": "mikey@arvaer.com"
@@ -9,5 +9,5 @@
   "homepage": "https://gopigeon.dev",
   "repository": "https://github.com/arvaer/gopigeon-mcp",
   "license": "MIT",
-  "keywords": ["forms", "webhooks", "queue", "mcp", "agents", "form-endpoint"]
+  "keywords": ["forms", "webhooks", "queue", "email", "outbound", "mcp", "agents", "form-endpoint"]
 }

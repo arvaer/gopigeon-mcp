@@ -15,7 +15,7 @@ description: >-
   undone: the first real form submission, and a sent email. Don't use it for
   building form UI/markup, bulk or campaign email, or as a database to query.
 metadata:
-  version: "0.2.0"
+  version: "0.7.0"
 ---
 
 # gopigeon
@@ -239,8 +239,9 @@ person they named.
   `cap_reached` (a daily cap; wait or ask the person to raise it, do not retry
   in a loop) or `invalid_recipient` (the address bounced or complained before
   and is suppressed).
-- `failed` — not delivered; `reason` says why (`bounced`, `provider_error`,
-  `send_unconfirmed` and others). Do not resend a `send_unconfirmed` message
+- `failed` — not delivered; `reason` says why: `bounced`, `bounced_temporary`,
+  `provider_rejected`, `provider_error`, `provider_unavailable`,
+  `send_unconfirmed`, `sender_unverified` or `content_unreadable`. Do not resend a `send_unconfirmed` message
   without asking: it may have gone out.
 - `canceled` — a person rejected it (`rejected`), the grant was revoked
   (`grant_revoked`) or sending was paused before it went out (`paused`).
