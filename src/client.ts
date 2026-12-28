@@ -592,6 +592,9 @@ export interface MessageRow {
   subject?: string | null;
   text?: string | null;
   html?: string | null;
+  /** When the content was deleted at the end of the account's retention
+   *  period; subject, text and html are then null. null while it is kept. */
+  body_redacted_at?: string | null;
   events?: Array<{ type: string; reason: string | null; occurred_at: string }>;
   [key: string]: unknown;
 }

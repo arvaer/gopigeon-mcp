@@ -97,6 +97,8 @@ Version 0.7.0 adds seven tools that send email and read back what was sent.
 | `channel_unavailable` | 400 | Only email can be sent. |
 | `paused` | 422 | A person paused sending for the account. The message is stored as `blocked`. |
 | `cap_reached` | 422 | A daily limit was reached. The message is stored as `blocked`. |
+| `opted_out` | 422 | The contact's consent is recorded as `revoked`. The message is stored as `blocked`. Do not write to them again. |
+| `no_consent` | 422 | The account requires recorded consent for email and this contact has none. The message is stored as `blocked`. |
 | `rate_limited` | 429 | Too many sends from this grant in one minute. |
 
 A 422 with no `reason` means the `idempotency_key` was already used with different arguments.
@@ -106,10 +108,12 @@ A 422 with no `reason` means the `idempotency_key` was already used with differe
 | Status | `reason` values |
 | --- | --- |
 | `failed` | `bounced`, `bounced_temporary`, `provider_rejected`, `provider_error`, `provider_unavailable`, `send_unconfirmed`, `sender_unverified`, `content_unreadable` |
-| `blocked` | `paused`, `cap_reached`, `invalid_recipient` |
+| `blocked` | `paused`, `cap_reached`, `invalid_recipient`, `opted_out`, `no_consent` |
 | `canceled` | `rejected` (a person rejected it), `grant_revoked`, `paused` (sending was paused before it went out) |
 
 `send_unconfirmed` means the provider did not confirm the send in time; the email may have gone out, so do not resend it without asking. A permanent bounce (`bounced`) suppresses the address, and later messages to it are `blocked` with `invalid_recipient`.
+
+**Consent and retention.** Consent recorded with `upsert_contact` is checked on every send: `revoked` is an opt-out, and every later message to that contact is `blocked` with `opted_out`. An account can also require `granted` consent before any email (`no_consent`). A message's subject and body are deleted 90 days after it was created (the account's retention period); `get_message` then returns them as `null` with `body_redacted_at` set, and the status and history stay.
 
 A spam complaint is not a status: the message usually stays `delivered`. It appears as a `complained` event in `get_message`, and it suppresses the address too.
 

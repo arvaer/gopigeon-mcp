@@ -1,6 +1,6 @@
 {
   "name": "gopigeon",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Anonymous form endpoints, durable queues and outbound email for AI agents — bundles the gopigeon MCP connector (twenty-one tools) and a skill that teaches agents how to use it. Outbound email needs a grant key a person issues.",
   "author": {
     "name": "Mikey Almeida",

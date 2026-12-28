@@ -256,6 +256,8 @@ describe("Gopigeon MCP outbound tools (OUT-30)", () => {
         "channel_unavailable",
         "paused",
         "cap_reached",
+        "opted_out",
+        "no_consent",
         "rate_limited",
       ]) {
         expect(desc).toContain(reason);
@@ -517,6 +519,8 @@ describe("Gopigeon MCP outbound tools (OUT-30)", () => {
       [400, "channel_unavailable", "Only email"],
       [422, "paused", "Sending is paused"],
       [422, "cap_reached", "daily sending limit"],
+      [422, "opted_out", "opted out of email"],
+      [422, "no_consent", "requires recorded consent"],
       [429, "rate_limited", "Wait about a minute"],
     ])("HTTP %i reason %s is passed through and explained", async (status, reason, words) => {
       const body = { error: `api says ${reason}`, reason };
@@ -606,7 +610,7 @@ describe("Gopigeon MCP outbound tools (OUT-30)", () => {
           "content_unreadable",
         ].sort(),
       );
-      expect(within("blocked")).toEqual(["cap_reached", "invalid_recipient", "paused"]);
+      expect(within("blocked")).toEqual(["cap_reached", "invalid_recipient", "no_consent", "opted_out", "paused"]);
       expect(within("canceled")).toEqual(["grant_revoked", "paused", "rejected"]);
     });
 
@@ -1174,11 +1178,11 @@ describe("Gopigeon MCP outbound tools (OUT-30)", () => {
       }
     });
 
-    it("package.json is at 0.7.0", () => {
+    it("package.json is at 0.7.1", () => {
       const pkg = JSON.parse(
         readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
       ) as { version: string };
-      expect(pkg.version).toBe("0.7.0");
+      expect(pkg.version).toBe("0.7.1");
     });
 
     it("the plugin's .mcp.json forwards the grant key like the other two keys", () => {
