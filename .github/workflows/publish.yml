@@ -50,3 +50,100 @@ jobs:
 
       - name: Publish to npm (OIDC)
         run: npm publish
+
+  # Lists the release in the official MCP Registry
+  # (registry.modelcontextprotocol.io), which other directories read from.
+  #
+  # It is a job of its own that runs after the npm publish has finished, so
+  # nothing here can fail or undo that publish. Every way this can go wrong
+  # ends in a warning and a line in the run summary, and the run stays green.
+  #
+  # Auth: GitHub OIDC, no stored secret. The token proves the owner of the
+  # repository the workflow runs in, so from arvaer/gopigeon-mcp the registry
+  # grants io.github.arvaer/* and the name in server.json must stay in that
+  # namespace. The registry also reads `mcpName` from the npm package at the
+  # version server.json names, and it must equal the server.json name.
+  #
+  # To retry by hand after a failure: re-run this job. --skip-existing makes a
+  # second publish of the same version a success.
+  mcp-registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    env:
+      # Pinned on purpose. Raise it deliberately; an old binary is refused by
+      # the registry with "invalid audience".
+      MCP_PUBLISHER_VERSION: v1.8.47
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cosign
+        id: cosign
+        continue-on-error: true
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Publish server.json to the MCP Registry (OIDC)
+        env:
+          COSIGN_OUTCOME: ${{ steps.cosign.outcome }}
+        run: |
+          set -uo pipefail
+
+          skip() {
+            echo "::warning title=MCP Registry::not published: $1"
+            {
+              echo "### MCP Registry: not published"
+              echo
+              echo "$1"
+              echo
+              echo "The npm release is unaffected. Fix the cause and re-run this job."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          [ "$COSIGN_OUTCOME" = "success" ] || skip "cosign could not be installed, so mcp-publisher was not verified or run."
+
+          name="$(jq -r '.name' server.json)"
+          version="$(jq -r '.version' server.json)"
+          pkg="$(jq -r '.packages[0].identifier' server.json)"
+          pkg_version="$(jq -r '.packages[0].version' server.json)"
+          tag_version="${GITHUB_REF_NAME#v}"
+          [ "$version" = "$tag_version" ] && [ "$pkg_version" = "$tag_version" ] \
+            || skip "server.json is at $version (package $pkg_version) but the tag is $GITHUB_REF_NAME."
+
+          # 1. Download the pinned mcp-publisher and verify its Sigstore bundle.
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base/$archive" \
+            && curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base/$archive.sigstore.json" \
+            || skip "could not download mcp-publisher ${MCP_PUBLISHER_VERSION}."
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive" \
+            || skip "the mcp-publisher ${MCP_PUBLISHER_VERSION} download failed signature verification."
+          tar xzf "$archive" mcp-publisher || skip "could not unpack mcp-publisher."
+
+          # 2. Wait for npm to serve the version just published (up to 5 min).
+          url="https://registry.npmjs.org/$(jq -rn --arg p "$pkg" '$p|@uri')/$pkg_version"
+          found=""
+          for _ in $(seq 1 20); do
+            mcp_name="$(curl --silent --fail "$url" | jq -r '.mcpName // ""')" && { found=1; break; }
+            sleep 15
+          done
+          [ -n "$found" ] || skip "$pkg@$pkg_version is not on npm after 5 minutes."
+          [ "$mcp_name" = "$name" ] \
+            || skip "$pkg@$pkg_version has mcpName '$mcp_name' on npm; the registry needs '$name'."
+
+          # 3. Log in with this job's OIDC token and publish.
+          ./mcp-publisher login github-oidc \
+            || skip "the registry refused the GitHub OIDC login."
+          ./mcp-publisher publish --skip-existing server.json \
+            || skip "the registry rejected server.json for $name $version (see the log above)."
+
+          {
+            echo "### MCP Registry: published"
+            echo
+            echo "$name $version: https://registry.modelcontextprotocol.io/v0.1/servers?search=$name"
+          } >> "$GITHUB_STEP_SUMMARY"

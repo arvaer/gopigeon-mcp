@@ -1,0 +1,45 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.arvaer/gopigeon",
+  "title": "gopigeon",
+  "description": "Form endpoints without an account, durable queues and human-approved outbound email for AI agents.",
+  "websiteUrl": "https://gopigeon.dev/docs",
+  "repository": {
+    "url": "https://github.com/arvaer/gopigeon-mcp",
+    "source": "github"
+  },
+  "version": "0.7.2",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@gopigeon/mcp",
+      "version": "0.7.2",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GOPIGEON_API_KEY",
+          "description": "Optional. Account API key from the gopigeon dashboard. Needed to read submissions, list and update endpoints, manage destinations and mirror a form into a queue; with it, new endpoints and queues belong to the account. Without it, create_endpoint, create_queue and inspect_endpoint still work.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GOPIGEON_QUEUE_API_KEY",
+          "description": "Optional. Queue key returned once by create_queue. Needed to publish to, pull from and ack a queue.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GOPIGEON_GRANT_KEY",
+          "description": "Optional. Outbound grant key (gk_...) that a signed-in person issues in the dashboard and can revoke. Needed for the seven outbound email tools; what it may send, and whether a send waits for a person's approval, is set on the grant.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

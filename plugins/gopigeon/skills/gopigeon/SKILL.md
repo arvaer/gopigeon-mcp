@@ -15,7 +15,7 @@ description: >-
   undone: the first real form submission, and a sent email. Don't use it for
   building form UI/markup, bulk or campaign email, or as a database to query.
 metadata:
-  version: "0.7.1"
+  version: "0.7.2"
 ---
 
 # gopigeon

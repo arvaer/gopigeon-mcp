@@ -327,6 +327,10 @@ npm run dev       # tsx src/index.ts — runs against live server
 
 This repository is also a Claude Code plugin marketplace — the plugin lives in `plugins/gopigeon/` and the catalog is `.claude-plugin/marketplace.json`. Pull requests welcome.
 
+## Registry metadata
+
+`server.json` describes this server for the [MCP Registry](https://registry.modelcontextprotocol.io) under the name `io.github.arvaer/gopigeon`, which is also `mcpName` in `package.json`; the registry checks that the two match. The release workflow publishes it after the npm publish, from v0.7.2 on. Its `version` fields follow `package.json`, and a test fails when they drift. `glama.json` names the maintainer for the Glama directory.
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

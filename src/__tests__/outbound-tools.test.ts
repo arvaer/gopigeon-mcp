@@ -1178,11 +1178,45 @@ describe("Gopigeon MCP outbound tools (OUT-30)", () => {
       }
     });
 
-    it("package.json is at 0.7.1", () => {
+    it("package.json is at 0.7.2", () => {
       const pkg = JSON.parse(
         readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
       ) as { version: string };
-      expect(pkg.version).toBe("0.7.1");
+      expect(pkg.version).toBe("0.7.2");
+    });
+
+    // The MCP Registry reads `mcpName` from the published npm package and
+    // refuses a server.json whose name or version does not match it.
+    it("server.json matches package.json, and no key is required", () => {
+      const pkg = JSON.parse(
+        readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+      ) as { name: string; version: string; mcpName: string };
+      const server = JSON.parse(
+        readFileSync(new URL("../../server.json", import.meta.url), "utf8"),
+      ) as {
+        name: string;
+        description: string;
+        version: string;
+        packages: {
+          registryType: string;
+          identifier: string;
+          version: string;
+          environmentVariables: { name: string; isRequired: boolean; isSecret: boolean }[];
+        }[];
+      };
+      expect(server.name).toBe(pkg.mcpName);
+      expect(server.name).toMatch(/^io\.github\.arvaer\//);
+      expect(server.version).toBe(pkg.version);
+      expect(server.description.length).toBeLessThanOrEqual(100);
+      expect(server.packages).toHaveLength(1);
+      expect(server.packages[0].registryType).toBe("npm");
+      expect(server.packages[0].identifier).toBe(pkg.name);
+      expect(server.packages[0].version).toBe(pkg.version);
+      expect(server.packages[0].environmentVariables).toEqual([
+        expect.objectContaining({ name: "GOPIGEON_API_KEY", isRequired: false, isSecret: true }),
+        expect.objectContaining({ name: "GOPIGEON_QUEUE_API_KEY", isRequired: false, isSecret: true }),
+        expect.objectContaining({ name: "GOPIGEON_GRANT_KEY", isRequired: false, isSecret: true }),
+      ]);
     });
 
     it("the plugin's .mcp.json forwards the grant key like the other two keys", () => {
