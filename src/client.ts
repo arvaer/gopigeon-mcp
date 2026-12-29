@@ -18,6 +18,15 @@
  *     below ("OUT-25 DEPENDENT NAMES").
  */
 
+import { createRequire } from "node:module";
+
+// Sent as User-Agent on every request, so the API can tell an endpoint made
+// through this server from one made by curl or a web page (forms.created_via).
+const { version: PACKAGE_VERSION } = createRequire(import.meta.url)(
+  "../package.json",
+) as { version: string };
+export const USER_AGENT = `gopigeon-mcp/${PACKAGE_VERSION}`;
+
 export class GopigeonError extends Error {
   constructor(public status: number, public body: unknown, message: string) {
     super(message);
@@ -83,7 +92,7 @@ async function rawRequest(path: string, opts: RequestOpts = {}): Promise<RawAnsw
     );
   }
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { "User-Agent": USER_AGENT };
   if (opts.contentType) headers["Content-Type"] = opts.contentType;
   if (opts.bearer) headers["Authorization"] = `Bearer ${opts.bearer}`;
   if (opts.headers) Object.assign(headers, opts.headers);
